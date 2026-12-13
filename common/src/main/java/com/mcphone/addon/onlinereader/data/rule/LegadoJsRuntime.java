@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
 import com.mcphone.addon.onlinereader.data.OnlineHttpClient;
+import com.mcphone.addon.onlinereader.data.SourceAuthStore;
 import com.mcphone.addon.onlinereader.data.rule.html.HtmlElement;
 
 import java.io.IOException;
@@ -30,6 +31,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -205,6 +207,7 @@ public final class LegadoJsRuntime {
         public final Map<String, String> variables;
         public final VariableStore variableStore;
         public final Consumer<String> toastSink;
+        public final BiConsumer<String, String> browserOpener;
 
         public EvalContext(String sourceKey, String sourceName, String baseUrl,
                            String headerRaw, String jsLib,
@@ -212,7 +215,7 @@ public final class LegadoJsRuntime {
                            VariableStore variableStore,
                            Consumer<String> toastSink) {
             this(sourceKey, "", sourceName, baseUrl, headerRaw, jsLib, "", "", "",
-                    variables, variableStore, toastSink);
+                    variables, variableStore, toastSink, null);
         }
 
         public EvalContext(String sourceKey, String sourceName, String baseUrl,
@@ -222,7 +225,7 @@ public final class LegadoJsRuntime {
                            VariableStore variableStore,
                            Consumer<String> toastSink) {
             this(sourceKey, "", sourceName, baseUrl, headerRaw, jsLib, sortUrl, articleTitle, articleSort,
-                    variables, variableStore, toastSink);
+                    variables, variableStore, toastSink, null);
         }
 
         public EvalContext(String sourceKey, String sourceUrl, String sourceName, String baseUrl,
@@ -231,6 +234,17 @@ public final class LegadoJsRuntime {
                            Map<String, String> variables,
                            VariableStore variableStore,
                            Consumer<String> toastSink) {
+            this(sourceKey, sourceUrl, sourceName, baseUrl, headerRaw, jsLib, sortUrl, articleTitle, articleSort,
+                    variables, variableStore, toastSink, null);
+        }
+
+        public EvalContext(String sourceKey, String sourceUrl, String sourceName, String baseUrl,
+                           String headerRaw, String jsLib, String sortUrl,
+                           String articleTitle, String articleSort,
+                           Map<String, String> variables,
+                           VariableStore variableStore,
+                           Consumer<String> toastSink,
+                           BiConsumer<String, String> browserOpener) {
             this.sourceKey = sourceKey == null ? "" : sourceKey;
             String rawUrl = sourceUrl == null ? "" : sourceUrl.trim();
             if (rawUrl.isEmpty()) {
@@ -247,6 +261,7 @@ public final class LegadoJsRuntime {
             this.variables = variables != null ? variables : new LinkedHashMap<>();
             this.variableStore = variableStore;
             this.toastSink = toastSink;
+            this.browserOpener = browserOpener;
         }
 
         public static EvalContext simple(String baseUrl) {
@@ -834,9 +849,17 @@ public final class LegadoJsRuntime {
 
         public void startBrowser(String url, String title) {
             OnlineReaderAddon.info("[LegadoJS] startBrowser({}): {}", title, url);
+            if (ctx.browserOpener != null && url != null && !url.isBlank()) {
+                ctx.browserOpener.accept(url.trim(), title == null ? "" : title.trim());
+            }
         }
 
         public String startBrowserAwait(String url, String title) {
+            startBrowser(url, title);
+            return "";
+        }
+
+        public String startBrowserAwait(String url, String title, boolean refetchAfterSuccess) {
             startBrowser(url, title);
             return "";
         }
@@ -1333,6 +1356,10 @@ public final class LegadoJsRuntime {
                 String v = ctx.variableStore.get(ctx.sourceKey);
                 return v == null ? "" : v;
             }
+            if (!ctx.sourceKey.isBlank()) {
+                String persisted = SourceAuthStore.getVariable(ctx.sourceKey);
+                if (!persisted.isEmpty()) return persisted;
+            }
             return ctx.variables.getOrDefault("__source_var__", "");
         }
 
@@ -1341,16 +1368,59 @@ public final class LegadoJsRuntime {
             ctx.variables.put("__source_var__", v);
             if (ctx.variableStore != null) {
                 ctx.variableStore.set(ctx.sourceKey, v);
+            } else if (!ctx.sourceKey.isBlank()) {
+                SourceAuthStore.setVariable(ctx.sourceKey, v);
             }
         }
 
-        public String getLoginInfo() { return ctx.variables.getOrDefault("__login_info__", ""); }
-        public Map<String, String> getLoginInfoMap() { return parseHeaderMap(getLoginInfo()); }
-        public void putLoginInfo(String info) { ctx.variables.put("__login_info__", info == null ? "" : info); }
-        public String getLoginHeader() { return ctx.variables.getOrDefault("__login_header__", ""); }
-        public Map<String, String> getLoginHeaderMap() { return parseHeaderMap(getLoginHeader()); }
-        public void putLoginHeader(String hdr) { ctx.variables.put("__login_header__", hdr == null ? "" : hdr); }
-        public Map<String, String> getHeaderMap() { return parseHeaderMap(ctx.headerRaw); }
+        public String getLoginInfo() {
+            String local = ctx.variables.get("__login_info__");
+            if (local != null && !local.isEmpty()) return local;
+            return ctx.sourceKey.isBlank() ? "" : SourceAuthStore.getLoginInfo(ctx.sourceKey);
+        }
+
+        public Map<String, String> getLoginInfoMap() {
+            return parseHeaderMap(getLoginInfo());
+        }
+
+        public void putLoginInfo(String info) {
+            String v = info == null ? "" : info;
+            ctx.variables.put("__login_info__", v);
+            if (!ctx.sourceKey.isBlank()) {
+                SourceAuthStore.putLoginInfo(ctx.sourceKey, v);
+            }
+        }
+
+        public String getLoginHeader() {
+            String local = ctx.variables.get("__login_header__");
+            if (local != null && !local.isEmpty()) return local;
+            return ctx.sourceKey.isBlank() ? "" : SourceAuthStore.getLoginHeader(ctx.sourceKey);
+        }
+
+        public Map<String, String> getLoginHeaderMap() {
+            return parseHeaderMap(getLoginHeader());
+        }
+
+        public void putLoginHeader(String hdr) {
+            String v = hdr == null ? "" : hdr;
+            ctx.variables.put("__login_header__", v);
+            if (!ctx.sourceKey.isBlank()) {
+                SourceAuthStore.putLoginHeader(ctx.sourceKey, v);
+            }
+        }
+
+        public void removeLoginHeader() {
+            ctx.variables.remove("__login_header__");
+            if (!ctx.sourceKey.isBlank()) {
+                SourceAuthStore.putLoginHeader(ctx.sourceKey, "");
+            }
+        }
+
+        public Map<String, String> getHeaderMap() {
+            Map<String, String> out = parseHeaderMap(ctx.headerRaw);
+            out.putAll(getLoginHeaderMap());
+            return out;
+        }
     }
 
     public static final class CookieBridge {

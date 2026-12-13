@@ -405,7 +405,7 @@ public final class OnlineBook {
                 "",
                 "",
                 new LinkedHashMap<>(),
-                null,
+                SourceAuthStore.VARIABLE_STORE,
                 null
         );
     }
@@ -439,21 +439,30 @@ public final class OnlineBook {
     }
 
     private static String resolveSourceHeader(LegadoSource src, String baseUrl) {
-        if (src == null || src.header().isBlank()) return "";
-        String raw = src.header().trim();
-        if ((raw.contains("@js:") || raw.contains("<js>")) && LegadoJsRuntime.isAvailable()) {
-            LegadoJsRuntime.EvalContext ctx = buildBookJsContext(src, baseUrl);
-            int atJs = raw.indexOf("@js:");
-            if (atJs >= 0) {
-                return LegadoJsRuntime.evalToString(raw.substring(atJs + 4), raw.substring(0, atJs).trim(), ctx).trim();
+        if (src == null) return "";
+        Map<String, String> merged = new LinkedHashMap<>();
+        if (!src.header().isBlank()) {
+            String raw = src.header().trim();
+            if ((raw.contains("@js:") || raw.contains("<js>")) && LegadoJsRuntime.isAvailable()) {
+                LegadoJsRuntime.EvalContext ctx = buildBookJsContext(src, baseUrl);
+                int atJs = raw.indexOf("@js:");
+                if (atJs >= 0) {
+                    raw = LegadoJsRuntime.evalToString(raw.substring(atJs + 4), raw.substring(0, atJs).trim(), ctx).trim();
+                } else {
+                    int s = raw.indexOf("<js>");
+                    int e = raw.indexOf("</js>", s + 4);
+                    if (s >= 0 && e > s) {
+                        raw = LegadoJsRuntime.evalToString(raw.substring(s + 4, e), "", ctx).trim();
+                    }
+                }
             }
-            int s = raw.indexOf("<js>");
-            int e = raw.indexOf("</js>", s + 4);
-            if (s >= 0 && e > s) {
-                return LegadoJsRuntime.evalToString(raw.substring(s + 4, e), "", ctx).trim();
-            }
+            merged.putAll(LegadoJsRuntime.parseHeaderMap(raw));
         }
-        return raw;
+        Map<String, String> loginHdrs = SourceAuthStore.getLoginHeaderMap(src.sourceKey());
+        if (!loginHdrs.isEmpty()) {
+            merged.putAll(loginHdrs);
+        }
+        return merged.isEmpty() ? "" : GSON.toJson(merged);
     }
 
     /** 兜底清洗历史上拼接了多条空格分隔 URL 的脏地址（保留合法 Legado UrlOption）。 */

@@ -5,6 +5,7 @@ import com.mcphone.addon.onlinereader.data.BookOrigin;
 import com.mcphone.addon.onlinereader.data.BookStore;
 import com.mcphone.addon.onlinereader.data.OnlineSourceLibrary;
 import com.mcphone.addon.onlinereader.data.ProgressStore;
+import com.mcphone.addon.onlinereader.data.SourceAuthStore;
 import com.mcphone.addon.onlinereader.data.SourceDiagnostics;
 import com.mcphone.modernui.api.i18n.ModernI18n;
 import com.mcphone.modernui.api.motion.SmoothValue;
@@ -906,7 +907,9 @@ final class DetailPanels {
                     : tr("mcphoneonlinereader.page.source_enabled", "启用"),
                     () -> { if (selected != null) onToggle.accept(selected); })
                     .style(Widgets.Btn.Style.TONAL);
-            visitFull = new Widgets.Btn(() -> tr("mcphoneonlinereader.source.visit_site", "原站"),
+            visitFull = new Widgets.Btn(() -> selected != null && selected.source.hasLoginSupport()
+                    ? tr("mcphoneonlinereader.login.btn", "登录")
+                    : tr("mcphoneonlinereader.source.visit_site", "原站"),
                     () -> { if (selected != null && onVisit != null) onVisit.accept(selected); })
                     .style(Widgets.Btn.Style.TONAL).glyph(Glyph.GLOBE);
             visitIcon = new Widgets.Btn("",
@@ -932,6 +935,9 @@ final class DetailPanels {
         }
 
         private void syncButtons(int innerW) {
+            boolean hasLogin = selected != null && selected.source.hasLoginSupport();
+            visitFull.style(hasLogin ? Widgets.Btn.Style.FILLED : Widgets.Btn.Style.TONAL);
+            visitIcon.style(hasLogin ? Widgets.Btn.Style.FILLED : Widgets.Btn.Style.TONAL);
             toggleFull.pad(3);
             toggleShort.pad(3);
             visitFull.pad(3);
@@ -1032,14 +1038,24 @@ final class DetailPanels {
             g.fillCircle(ix + 4, pillY + 4, 4, selected.enabled ? p.accentColor() : p.textSecondary());
             Ui.text(g, status, ix + 11, pillY + 2, selected.enabled ? p.accentColor() : p.textSecondary());
 
+            int nextPillX = ix + pillW + 4;
+            if (SourceAuthStore.hasSession(selected.source.sourceKey(), selected.source.url())) {
+                String authTag = tr("mcphoneonlinereader.login.status_on", "已登录");
+                int aw = Ui.tw(authTag) + 10;
+                if (nextPillX + aw <= ix + innerW) {
+                    g.fillRounded(nextPillX, pillY, aw, 12, 6, Ui.tonalStrong(p));
+                    Ui.textCenter(g, authTag, nextPillX + aw / 2, pillY + 2, p.accentColor());
+                    nextPillX += aw + 4;
+                }
+            }
+
             SourceDiagnostics.Failure fail = SourceDiagnostics.latestOf(selected.source.sourceKey());
             if (fail != null) {
                 String failTag = tr("mcphoneonlinereader.diag.recent_failed", "最近失败");
                 int fw = Ui.tw(failTag) + 10;
-                int fx = ix + pillW + 4;
-                if (fx + fw <= ix + innerW) {
-                    g.fillRounded(fx, pillY, fw, 12, 6, Ui.dangerBg(p));
-                    Ui.textCenter(g, failTag, fx + fw / 2, pillY + 2, Ui.danger(p));
+                if (nextPillX + fw <= ix + innerW) {
+                    g.fillRounded(nextPillX, pillY, fw, 12, 6, Ui.dangerBg(p));
+                    Ui.textCenter(g, failTag, nextPillX + fw / 2, pillY + 2, Ui.danger(p));
                 }
             }
 

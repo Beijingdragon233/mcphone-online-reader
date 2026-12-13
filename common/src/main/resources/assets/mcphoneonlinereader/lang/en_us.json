@@ -253,5 +253,18 @@
   "mcphoneonlinereader.sources.batch_already_enabled": "All %s selected source(s) already enabled",
   "mcphoneonlinereader.sources.batch_already_disabled": "All %s selected source(s) already disabled",
   "mcphoneonlinereader.sources.batch_confirm_delete": "Delete %s selected source(s)?",
-  "mcphoneonlinereader.sources.batch_deleted_ok": "Deleted %s source(s)"
+  "mcphoneonlinereader.sources.batch_deleted_ok": "Deleted %s source(s)",
+  "mcphoneonlinereader.login.btn": "Sign In",
+  "mcphoneonlinereader.login.title": "%s · Account",
+  "mcphoneonlinereader.login.status_on": "Signed In",
+  "mcphoneonlinereader.login.status_off": "Signed Out",
+  "mcphoneonlinereader.login.save": "Save",
+  "mcphoneonlinereader.login.web": "Web Login",
+  "mcphoneonlinereader.login.web_title": "Sign in to %s",
+  "mcphoneonlinereader.login.cookie_label": "Session Cookie (synced automatically)",
+  "mcphoneonlinereader.login.cookie_hint": "Optional: paste browser Cookie",
+  "mcphoneonlinereader.login.logout_short": "Sign Out",
+  "mcphoneonlinereader.login.saved": "Saved login config for %s",
+  "mcphoneonlinereader.login.cleared": "Cleared session for %s",
+  "mcphoneonlinereader.login.js_unavailable": "Login script unavailable in this runtime"
 }

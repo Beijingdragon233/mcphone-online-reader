@@ -253,5 +253,18 @@
   "mcphoneonlinereader.sources.batch_already_enabled": "选中的 %s 个书源均已启用",
   "mcphoneonlinereader.sources.batch_already_disabled": "选中的 %s 个书源均已停用",
   "mcphoneonlinereader.sources.batch_confirm_delete": "确定删除选中的 %s 个书源？",
-  "mcphoneonlinereader.sources.batch_deleted_ok": "已删除 %s 个书源"
+  "mcphoneonlinereader.sources.batch_deleted_ok": "已删除 %s 个书源",
+  "mcphoneonlinereader.login.btn": "登录",
+  "mcphoneonlinereader.login.title": "%s · 账号登录",
+  "mcphoneonlinereader.login.status_on": "已登录",
+  "mcphoneonlinereader.login.status_off": "未登录",
+  "mcphoneonlinereader.login.save": "保存",
+  "mcphoneonlinereader.login.web": "网页登录",
+  "mcphoneonlinereader.login.web_title": "登录 %s",
+  "mcphoneonlinereader.login.cookie_label": "会话 Cookie（网页登录自动同步）",
+  "mcphoneonlinereader.login.cookie_hint": "可选：粘贴浏览器 Cookie",
+  "mcphoneonlinereader.login.logout_short": "退出",
+  "mcphoneonlinereader.login.saved": "已保存 %s 的登录配置",
+  "mcphoneonlinereader.login.cleared": "已清除 %s 的登录会话",
+  "mcphoneonlinereader.login.js_unavailable": "当前环境不可执行登录脚本"
 }

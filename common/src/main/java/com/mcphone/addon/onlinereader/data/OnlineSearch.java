@@ -546,7 +546,7 @@ public final class OnlineSearch {
                 "",
                 "",
                 vars,
-                null,
+                SourceAuthStore.VARIABLE_STORE,
                 null
         );
     }
@@ -612,19 +612,27 @@ public final class OnlineSearch {
     private static OnlineHttpClient.HttpOptions mergeSourceHeaders(LegadoSource src,
                                                                    OnlineHttpClient.HttpOptions opt,
                                                                    LegadoJsRuntime.EvalContext jsCtx) {
-        if (src == null || src.header().isBlank()) return opt;
-        String rawHeader = src.header().trim();
-        if ((rawHeader.startsWith("@js:") || rawHeader.contains("<js>")) && LegadoJsRuntime.isAvailable()) {
-            rawHeader = evalSearchUrlJs(rawHeader, "", 1, jsCtx);
-        }
-        if (rawHeader == null || !rawHeader.startsWith("{")) return opt;
-        JsonObject obj = LegadoJsRuntime.parseLenientJsonObject(rawHeader);
-        if (obj == null) return opt;
+        if (src == null) return opt;
         Map<String, String> merged = new LinkedHashMap<>();
-        for (Map.Entry<String, JsonElement> e : obj.entrySet()) {
-            if (e.getValue().isJsonPrimitive()) {
-                merged.put(e.getKey(), e.getValue().getAsString());
+        if (!src.header().isBlank()) {
+            String rawHeader = src.header().trim();
+            if ((rawHeader.startsWith("@js:") || rawHeader.contains("<js>")) && LegadoJsRuntime.isAvailable()) {
+                rawHeader = evalSearchUrlJs(rawHeader, "", 1, jsCtx);
             }
+            if (rawHeader != null && rawHeader.startsWith("{")) {
+                JsonObject obj = LegadoJsRuntime.parseLenientJsonObject(rawHeader);
+                if (obj != null) {
+                    for (Map.Entry<String, JsonElement> e : obj.entrySet()) {
+                        if (e.getValue().isJsonPrimitive()) {
+                            merged.put(e.getKey(), e.getValue().getAsString());
+                        }
+                    }
+                }
+            }
+        }
+        Map<String, String> loginHdrs = SourceAuthStore.getLoginHeaderMap(src.sourceKey());
+        if (!loginHdrs.isEmpty()) {
+            merged.putAll(loginHdrs);
         }
         if (opt.headers() != null) {
             merged.putAll(opt.headers());

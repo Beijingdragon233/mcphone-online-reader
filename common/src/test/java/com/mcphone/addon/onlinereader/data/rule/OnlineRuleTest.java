@@ -1653,5 +1653,62 @@ public class OnlineRuleTest {
         } finally {
             if (introTmp != null) BookStore.deleteBook(introTmp);
         }
+
+        // 7. 正版登录型书源：LegadoSource.loginUi / SourceAuthStore 持久化 / java.startBrowserAwait 回调
+        String fanqieLike = """
+                {
+                  "bookSourceName": "番茄测试",
+                  "bookSourceUrl": "https://fanqienovel.com",
+                  "searchUrl": "https://fanqienovel.com/s?q={{key}}",
+                  "loginUrl": "function login(){java.toast('ok');} function webLogin(){java.startBrowserAwait('https://fanqienovel.com/main/writer/login','登录番茄');}",
+                  "loginUi": "[{\\"name\\":\\"状态\\",\\"type\\":\\"select\\",\\"chars\\":[\\"全部\\",\\"已完结\\"],\\"default\\":\\"全部\\"},{\\"name\\":\\"网页登录\\",\\"type\\":\\"button\\",\\"action\\":\\"webLogin()\\"}]"
+                }
+                """;
+        LegadoSource fqSrc = LegadoSource.parse(fanqieLike).source();
+        check(fqSrc != null && fqSrc.hasLoginSupport() && !fqSrc.hasLoginUrlHttp() && fqSrc.loginUi().contains("webLogin"),
+                "LegadoSource 正确解析 loginUi 与 JS 型 loginUrl");
+
+        Path authTmp = null;
+        try {
+            authTmp = Files.createTempDirectory("mcphone-auth-test");
+            Path authFile = authTmp.resolve("source_auth.json");
+            com.mcphone.addon.onlinereader.data.SourceAuthStore.configureStorage(authFile);
+            com.mcphone.addon.onlinereader.data.SourceAuthStore.putLoginInfo("fanqienovel.com", "{\"状态\":\"已完结\"}");
+            com.mcphone.addon.onlinereader.data.SourceAuthStore.putLoginHeader("fanqienovel.com", "{\"Authorization\":\"Bearer test-tok\"}");
+            com.mcphone.addon.onlinereader.data.SourceAuthStore.setVariable("fanqienovel.com", "v1");
+
+            // 重新从磁盘加载验证持久化
+            com.mcphone.addon.onlinereader.data.SourceAuthStore.configureStorage(authFile);
+            eq(com.mcphone.addon.onlinereader.data.SourceAuthStore.getLoginInfoMap("fanqienovel.com").get("状态"), "已完结",
+                    "SourceAuthStore 持久化 loginInfo 并支持 Map 读取");
+            eq(com.mcphone.addon.onlinereader.data.SourceAuthStore.getLoginHeaderMap("fanqienovel.com").get("Authorization"),
+                    "Bearer test-tok", "SourceAuthStore 持久化 loginHeader");
+            eq(com.mcphone.addon.onlinereader.data.SourceAuthStore.getVariable("fanqienovel.com"), "v1",
+                    "SourceAuthStore 持久化 variable");
+
+            if (LegadoJsRuntime.isAvailable() && fqSrc != null) {
+                String[] opened = new String[2];
+                LegadoJsRuntime.EvalContext loginCtx = new LegadoJsRuntime.EvalContext(
+                        fqSrc.sourceKey(), fqSrc.url(), fqSrc.name(), fqSrc.url(),
+                        "", "", "", "", "", new java.util.LinkedHashMap<>(),
+                        com.mcphone.addon.onlinereader.data.SourceAuthStore.VARIABLE_STORE,
+                        null,
+                        (u, t) -> { opened[0] = u; opened[1] = t; });
+                LegadoJsRuntime.eval(fqSrc.loginUrl() + "\nwebLogin();", "", loginCtx);
+                eq(opened[0], "https://fanqienovel.com/main/writer/login",
+                        "番茄 webLogin() 通过 java.startBrowserAwait 触发内置登录浏览器");
+                eq(opened[1], "登录番茄", "java.startBrowserAwait 透传自定义登录标题");
+
+                String authFromJs = LegadoJsRuntime.evalToString(
+                        "source.getLoginInfoMap().get('状态') + '|' + source.getLoginHeaderMap().get('Authorization')",
+                        "", loginCtx);
+                eq(authFromJs, "已完结|Bearer test-tok", "JS source.getLoginInfoMap/getLoginHeaderMap 读取持久化登录数据");
+            }
+        } catch (Exception e) {
+            check(false, "正版登录持久化测试不应抛异常: " + e);
+        } finally {
+            com.mcphone.addon.onlinereader.data.SourceAuthStore.configureStorage(null);
+            if (authTmp != null) BookStore.deleteBook(authTmp);
+        }
     }
 }

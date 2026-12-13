@@ -58,5 +58,9 @@ public final class AppPaths {
     public static Path cookiesFile() {
         return ROOT.resolve("cookies.json");
     }
+
+    public static Path sourceAuthFile() {
+        return ROOT.resolve("source_auth.json");
+    }
 }
 

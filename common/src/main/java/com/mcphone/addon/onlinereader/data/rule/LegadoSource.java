@@ -48,6 +48,8 @@ public final class LegadoSource {
     private final String bookInfoInit;
     private final String concurrentRate;
     private final String loginUrl;
+    private final String loginUi;
+    private final String loginCheckJs;
     private final RuleSet search;
     private final RuleSet bookInfo;
     private final RuleSet toc;
@@ -57,7 +59,7 @@ public final class LegadoSource {
     private LegadoSource(String name, String url, int type, boolean enabled,
                          String group, String header, String jsLib,
                          String searchUrl, String searchBookUrl, String bookInfoInit,
-                         String concurrentRate, String loginUrl,
+                         String concurrentRate, String loginUrl, String loginUi, String loginCheckJs,
                          RuleSet search, RuleSet bookInfo, RuleSet toc, RuleSet content, String raw) {
         this.name = name; this.url = url; this.type = type; this.enabled = enabled;
         this.group = group == null ? "" : group.trim();
@@ -68,6 +70,8 @@ public final class LegadoSource {
         this.bookInfoInit = bookInfoInit == null ? "" : bookInfoInit.trim();
         this.concurrentRate = concurrentRate == null ? "" : concurrentRate.trim();
         this.loginUrl = loginUrl == null ? "" : loginUrl.trim();
+        this.loginUi = loginUi == null ? "" : loginUi.trim();
+        this.loginCheckJs = loginCheckJs == null ? "" : loginCheckJs.trim();
         this.search = search; this.bookInfo = bookInfo;
         this.toc = toc; this.content = content; this.raw = raw;
     }
@@ -84,6 +88,10 @@ public final class LegadoSource {
     public String bookInfoInit() { return bookInfoInit; }
     public String concurrentRate() { return concurrentRate; }
     public String loginUrl() { return loginUrl; }
+    public String loginUi() { return loginUi; }
+    public String loginCheckJs() { return loginCheckJs; }
+    public boolean hasLoginSupport() { return !loginUi.isEmpty() || !loginUrl.isEmpty(); }
+    public boolean hasLoginUrlHttp() { return loginUrl.startsWith("http://") || loginUrl.startsWith("https://"); }
     public RuleSet search() { return search; }
     public RuleSet bookInfo() { return bookInfo; }
     public RuleSet toc() { return toc; }
@@ -204,10 +212,12 @@ public final class LegadoSource {
         String jsLib = str(o, "jsLib");
         String concurrentRate = str(o, "concurrentRate");
         String loginUrl = str(o, "loginUrl");
+        String loginUi = strOrJson(o, "loginUi");
+        String loginCheckJs = str(o, "loginCheckJs");
 
         return new Parse(new LegadoSource(name, url, type, enabled,
                 group, header, jsLib, searchUrl, searchBookUrl, bookInfoInit,
-                concurrentRate, loginUrl,
+                concurrentRate, loginUrl, loginUi, loginCheckJs,
                 search, bookInfo, toc, content, raw), Reject.NONE);
     }
 
@@ -241,6 +251,16 @@ public final class LegadoSource {
         try { return e.getAsString(); } catch (RuntimeException not) { return ""; }
     }
 
+    private static String strOrJson(JsonObject o, String key) {
+        JsonElement e = o.get(key);
+        if (e == null || e.isJsonNull()) return "";
+        try {
+            return e.isJsonPrimitive() ? e.getAsString() : e.toString();
+        } catch (RuntimeException not) {
+            return "";
+        }
+    }
+
     private static int num(JsonObject o, String key, int fallback) {
         JsonElement e = o.get(key);
         if (e == null || !e.isJsonPrimitive()) return fallback;
@@ -261,7 +281,7 @@ public final class LegadoSource {
     public static LegadoSource placeholder(String cacheKey) {
         RuleSet empty = new RuleSet("", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
         return new LegadoSource("（原书源已删除）", "https://removed.invalid/" + cacheKey,
-                0, false, "", "", "", "", "", "", "", "", empty, empty, empty, empty, "{}");
+                0, false, "", "", "", "", "", "", "", "", "", "", empty, empty, empty, empty, "{}");
     }
 
     /** 一组源合并成一个数组 JSON，供"导出全部书源" */

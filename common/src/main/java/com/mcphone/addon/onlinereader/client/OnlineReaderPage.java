@@ -311,13 +311,36 @@ public final class OnlineReaderPage extends ModernPhonePage {
         }
     }
 
-    /** 在内置浏览器中打开书源登录页/首页，供玩家手动访问、登录并同步会话 Cookie。 */
+    /** 打开书源正版账号登录/配置抽屉（有 loginUi 或登录脚本时）或直达内置登录浏览器。 */
+    void openSourceLogin(LegadoSource source) {
+        if (source == null) return;
+        if (!source.loginUi().isBlank() || (!source.loginUrl().isBlank() && !source.hasLoginUrlHttp())) {
+            final Overlays.Sheet[] ref = new Overlays.Sheet[1];
+            SourceLoginSheet sheet = new SourceLoginSheet(
+                    source,
+                    (url, title) -> openSourceBrowser(source, url, title),
+                    msg -> showToast(msg, 2.4f),
+                    this::refreshSourcesUi,
+                    () -> {
+                        if (ref[0] != null) ref[0].dismiss();
+                    });
+            ref[0] = new Overlays.Sheet(sheet).pinHeight(true);
+            showOverlay(ref[0]);
+            return;
+        }
+        openSourceSite(source);
+    }
+
+    /** 在内置浏览器中打开书源登录页/首页，供玩家手动访问、登录并同步会话 Cookie（含 HttpOnly）。 */
     void openSourceSite(LegadoSource source) {
         if (source == null) return;
-        String target = source.loginUrl();
-        if (target == null || (!target.startsWith("http://") && !target.startsWith("https://"))) {
-            target = source.url();
-        }
+        String target = source.hasLoginUrlHttp() ? source.loginUrl() : source.url();
+        openSourceBrowser(source, target, source.name());
+    }
+
+    void openSourceBrowser(LegadoSource source, String rawTargetUrl, String customTitle) {
+        if (source == null) return;
+        String target = rawTargetUrl == null ? "" : rawTargetUrl.trim();
         int hash = target.indexOf('#');
         if (hash >= 0) target = target.substring(0, hash).trim();
         if (!target.startsWith("http://") && !target.startsWith("https://")) {
@@ -328,10 +351,11 @@ public final class OnlineReaderPage extends ModernPhonePage {
             openWebUrl(target);
             return;
         }
-        SourceBrowserView view = new SourceBrowserView(source, target,
+        SourceBrowserView view = new SourceBrowserView(source, target, customTitle,
                 this::onBack,
                 this::openWebUrl,
-                msg -> showToast(msg, 2.2f));
+                msg -> showToast(msg, 2.2f),
+                this::refreshSourcesUi);
         if (stackDepth() > 1) pop();
         push(new ModernSubPage() {
             @Override public String title() { return source.name(); }

@@ -108,7 +108,10 @@ final class SourcesTab extends TabPage {
         this.list.setBatchCallbacks(this::toggleCheck, this::enterBatchWithEntry);
         this.detail = new DetailPanels.SourceDetail(true,
                 e -> toggleEntry(e, !e.enabled),
-                e -> page.openSourceSite(e.source),
+                e -> {
+                    if (e.source.hasLoginSupport()) page.openSourceLogin(e.source);
+                    else page.openSourceSite(e.source);
+                },
                 page::confirmDeleteSource);
         this.empty = new EmptyState(EmptyState.Art.SOURCES,
                 () -> tr("mcphoneonlinereader.sources.empty_title", "暂无可用书源"),
@@ -381,7 +384,8 @@ final class SourcesTab extends TabPage {
                 },
                 e -> {
                     if (ref[0] != null) ref[0].dismiss();
-                    page.openSourceSite(e.source);
+                    if (e.source.hasLoginSupport()) page.openSourceLogin(e.source);
+                    else page.openSourceSite(e.source);
                 },
                 e -> {
                     if (ref[0] != null) ref[0].dismiss();
