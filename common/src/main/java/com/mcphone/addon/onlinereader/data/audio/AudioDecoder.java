@@ -43,12 +43,18 @@ public final class AudioDecoder {
         }
     }
 
-    /** 自动按格式提示与文件头魔数解码为 16-bit LE PCM。 */
+    /** 自动按格式提示与文件头魔数解码为 16-bit LE PCM（若已安装 mcphone-audio 则优先复用其全格式解码器）。 */
     public static DecodedPcm decode(byte[] data, String formatHint, int pcmSampleRate, int pcmChannels) throws IOException {
         if (data == null || data.length == 0) {
             throw new IOException("空的音频数据");
         }
         String fmt = detectFormat(data, formatHint);
+        if (!"pcm".equals(fmt)) {
+            DecodedPcm viaSharedLib = tryDecodeViaMcphoneAudio(data, formatHint);
+            if (viaSharedLib != null) {
+                return viaSharedLib;
+            }
+        }
         return switch (fmt) {
             case "pcm" -> {
                 int rate = pcmSampleRate > 0 ? pcmSampleRate : 24000;
@@ -65,10 +71,41 @@ public final class AudioDecoder {
                     yield decodeWav(data);
                 } catch (IOException e) {
                     throw new IOException("不支持的音频格式（" + (fmt.isEmpty() ? "未知" : fmt)
-                            + "），推荐使用 WAV 或 OGG 格式", e);
+                            + "），安装 mcphone-audio 可支持 FLAC / M4A / AAC / Opus / OGG / WAV / MP3", e);
                 }
             }
         };
+    }
+
+    /** 软探测并调用独立音频库 {@code mcphone-audio}（若未安装则静默返回 null 回退内置解码器）。 */
+    private static DecodedPcm tryDecodeViaMcphoneAudio(byte[] data, String formatHint) throws IOException {
+        try {
+            Class<?> apiCls = Class.forName("com.mcphone.audio.api.McphoneAudioApi");
+            Method decodeMethod = apiCls.getMethod("decode", byte[].class, String.class);
+            Object decoded = decodeMethod.invoke(null, data, formatHint == null ? "" : formatHint);
+            if (decoded == null) return null;
+            Class<?> decCls = decoded.getClass();
+            byte[] pcm = (byte[]) decCls.getMethod("pcm16Le").invoke(decoded);
+            AudioFormat af = (AudioFormat) decCls.getMethod("toJavaAudioFormat").invoke(decoded);
+            if (pcm != null && pcm.length > 0 && af != null) {
+                return new DecodedPcm(pcm, af);
+            }
+            return null;
+        } catch (ClassNotFoundException | NoSuchMethodException ignored) {
+            return null;
+        } catch (java.lang.reflect.InvocationTargetException ite) {
+            Throwable cause = ite.getCause();
+            if (cause instanceof IOException ioe) {
+                // 仅当格式确实不在内置 WAV/OGG/MP3 范围内时透传 mcphone-audio 的明确报错
+                String fmt = detectFormat(data, formatHint);
+                if (!"wav".equals(fmt) && !"ogg".equals(fmt) && !"mp3".equals(fmt)) {
+                    throw ioe;
+                }
+            }
+            return null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /** 嗅探音频格式（优先魔数，再看 formatHint / Content-Type / URL 后缀）。 */

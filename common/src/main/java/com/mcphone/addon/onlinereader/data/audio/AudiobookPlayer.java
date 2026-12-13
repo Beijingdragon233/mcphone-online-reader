@@ -149,9 +149,12 @@ public final class AudiobookPlayer {
         return s == State.LOADING || s == State.PLAYING || s == State.PAUSED;
     }
 
+    private static final String AUDIO_FOCUS_OWNER = "mcphone-online-reader:audiobook";
+
     /** 开始（或切换）听指定书籍的指定章节。 */
     public void start(OnlineBook.Opened book, int chapterIndex, String cachedText, int startSegmentHint) {
         if (book == null || book.chapterCount() <= 0) return;
+        requestSharedAudioFocus();
         int chap = Math.max(0, Math.min(book.chapterCount() - 1, chapterIndex));
         long session = beginNewSession();
         this.currentBook = book;
@@ -194,6 +197,7 @@ public final class AudiobookPlayer {
 
     public void resume() {
         if (state != State.PAUSED) return;
+        requestSharedAudioFocus();
         paused.set(false);
         state = State.PLAYING;
         if (mode == Mode.TTS_NARRATOR) {
@@ -209,6 +213,7 @@ public final class AudiobookPlayer {
 
     /** 彻底停止播放并释放后台队列。 */
     public void stop() {
+        abandonSharedAudioFocus();
         beginNewSession();
         state = State.STOPPED;
         mode = Mode.NONE;
@@ -701,6 +706,7 @@ public final class AudiobookPlayer {
 
     private void finishBySleep(long session) {
         if (session != sessionSeq.get()) return;
+        abandonSharedAudioFocus();
         pcmPlayer.cancel();
         SystemNarratorBackend.clear();
         clearPrefetchCache();
@@ -724,6 +730,25 @@ public final class AudiobookPlayer {
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** 若已安装 mcphone-audio，向全局音频焦点管理器申请焦点（音乐开播时自动暂停听书）。 */
+    private void requestSharedAudioFocus() {
+        try {
+            Class<?> api = Class.forName("com.mcphone.audio.api.McphoneAudioApi");
+            Object mgr = api.getMethod("focus").invoke(null);
+            mgr.getClass().getMethod("requestFocus", String.class, Runnable.class)
+                    .invoke(mgr, AUDIO_FOCUS_OWNER, (Runnable) this::pause);
+        } catch (Throwable ignored) {}
+    }
+
+    private void abandonSharedAudioFocus() {
+        try {
+            Class<?> api = Class.forName("com.mcphone.audio.api.McphoneAudioApi");
+            Object mgr = api.getMethod("focus").invoke(null);
+            mgr.getClass().getMethod("abandonFocus", String.class)
+                    .invoke(mgr, AUDIO_FOCUS_OWNER);
+        } catch (Throwable ignored) {}
     }
 
     /** 格式化毫秒为 {@code mm:ss}。 */
