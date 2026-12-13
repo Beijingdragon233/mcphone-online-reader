@@ -178,7 +178,7 @@ public final class RuleEngine {
         work = replaceGetDirectives(work, ctx);
         if (work.isBlank()) return keepElements ? List.of() : "";
 
-        // 3. 处理 <js>...</js>（支持：前置规则 + <js>script</js> + 后续规则/链式 <js>）
+        // 3. 处理 <js>...</js>（支持：前置规则/模板 + <js>script</js> + 后续规则/链式 <js>/后置 ##）
         int jsStart = work.indexOf("<js>");
         if (jsStart >= 0) {
             int jsEnd = work.indexOf("</js>", jsStart + 4);
@@ -188,27 +188,40 @@ public final class RuleEngine {
 
             Object seed = before.isEmpty()
                     ? page.rawOrText()
-                    : evalNonJsSeed(page, before, ctx, keepElements);
+                    : evalBeforeJs(page, before, ctx, keepElements);
             Object jsOut = LegadoJsRuntime.eval(script, seed, ctx);
             if (after.isEmpty()) return jsOut;
+            if (!keepElements && after.startsWith("##")) {
+                RuleParts.Substituted subbed = RuleParts.stripSubstitutions("x" + after);
+                return RuleParts.applySubstitutions(LegadoJsRuntime.stringify(jsOut), subbed.subs());
+            }
             Page nextPage = toPageFromResult(jsOut, page.baseUrl());
             return evalDynamic(nextPage, after, ctx, keepElements);
         }
 
-        // 4. 处理 @js: 后缀/前缀
+        // 4. 处理 @js: 后缀/前缀（支持前置 {{...}} 模板以及脚本末行顶格 ##regex##replacement 后置替换）
         int atJs = work.indexOf("@js:");
         if (atJs >= 0) {
             String before = work.substring(0, atJs).trim();
-            String script = work.substring(atJs + 4);
+            String rawScript = work.substring(atJs + 4);
+            String[] splitSub = splitTrailingJsSubstitution(rawScript);
+            String script = splitSub[0];
+            String trailingSub = splitSub[1];
+
             Object seed = before.isEmpty()
                     ? page.rawOrText()
-                    : evalNonJsSeed(page, before, ctx, keepElements);
-            return LegadoJsRuntime.eval(script, seed, ctx);
+                    : evalBeforeJs(page, before, ctx, keepElements);
+            Object jsOut = LegadoJsRuntime.eval(script, seed, ctx);
+            if (!keepElements && !trailingSub.isEmpty()) {
+                RuleParts.Substituted subbed = RuleParts.stripSubstitutions("x" + trailingSub);
+                return RuleParts.applySubstitutions(LegadoJsRuntime.stringify(jsOut), subbed.subs());
+            }
+            return jsOut;
         }
 
-        // 5. 处理 {{...}} 模板插值
+        // 5. 处理 {{...}} 模板插值（保留当前 Page DOM 作用域，并支持模板尾部 ## 替换）
         if (work.contains("{{")) {
-            String expanded = LegadoJsRuntime.evalTemplate(work, page.rawOrText(), ctx);
+            String expanded = evalPageTemplate(page, work, ctx);
             if (expanded.isBlank()) return keepElements ? List.of() : "";
             // 展开后的结果如果像纯 URL/文本直接返回，否则当规则再求值
             if (expanded.startsWith("http://") || expanded.startsWith("https://")
@@ -219,6 +232,88 @@ public final class RuleEngine {
         }
 
         return evalNonJsSeed(page, work, ctx, keepElements);
+    }
+
+    private static Object evalBeforeJs(Page page, String before, LegadoJsRuntime.EvalContext ctx, boolean keepElements) {
+        if (before.contains("{{")) {
+            return evalPageTemplate(page, before, ctx);
+        }
+        return evalNonJsSeed(page, before, ctx, keepElements);
+    }
+
+    /**
+     * 展开包含 {@code {{...}}} 的模板，优先保留当前 {@link Page} 的 DOM 元素作用域，
+     * 并在模板外层的尾部 {@code ##regex##replacement}（位于最后一个 {@code }}} 之后）执行正则替换。
+     */
+    private static String evalPageTemplate(Page page, String template, LegadoJsRuntime.EvalContext ctx) {
+        if (template == null || !template.contains("{{")) return template == null ? "" : template;
+        String work = template;
+        RuleParts.Substituted trailingSub = null;
+        int lastClose = work.lastIndexOf("}}");
+        if (lastClose >= 0) {
+            int subIdx = work.indexOf("##", lastClose + 2);
+            if (subIdx >= 0) {
+                trailingSub = RuleParts.stripSubstitutions("x" + work.substring(subIdx));
+                work = work.substring(0, subIdx);
+            }
+        }
+
+        StringBuilder out = new StringBuilder(work.length());
+        int pos = 0;
+        while (pos < work.length()) {
+            int start = work.indexOf("{{", pos);
+            if (start < 0) {
+                out.append(work, pos, work.length());
+                break;
+            }
+            int end = work.indexOf("}}", start + 2);
+            if (end < 0) {
+                out.append(work, pos, work.length());
+                break;
+            }
+            out.append(work, pos, start);
+            String expr = work.substring(start + 2, end).trim();
+            if (!expr.isEmpty()) {
+                if (expr.startsWith("@@") || expr.startsWith("@") || expr.startsWith("$.")
+                        || expr.startsWith("$[") || expr.startsWith("//")) {
+                    out.append(eval(page, expr, ctx));
+                } else {
+                    out.append(LegadoJsRuntime.evalToString(expr, page.rawOrText(), ctx));
+                }
+            }
+            pos = end + 2;
+        }
+        String result = out.toString();
+        if (trailingSub != null && !trailingSub.subs().isEmpty()) {
+            result = RuleParts.applySubstitutions(result, trailingSub.subs());
+        }
+        return result;
+    }
+
+    /**
+     * 剥离 {@code @js:} 脚本末行顶格的 Legado 正则替换后缀（例如 {@code \n##(章)([^\s]+)##$1 $2}），
+     * 避免 Rhino 把独立行的 {@code ##...} 当作 JS 语法报错。
+     */
+    private static String[] splitTrailingJsSubstitution(String script) {
+        if (script == null || script.isEmpty()) return new String[]{"", ""};
+        int idx = -1;
+        int pos = 0;
+        while (pos < script.length()) {
+            int nl = script.indexOf('\n', pos);
+            int lineStart = pos;
+            int lineEnd = nl < 0 ? script.length() : nl;
+            String line = script.substring(lineStart, lineEnd).trim();
+            if (line.startsWith("##")) {
+                idx = lineStart;
+                break;
+            }
+            if (nl < 0) break;
+            pos = nl + 1;
+        }
+        if (idx >= 0) {
+            return new String[]{script.substring(0, idx).trim(), script.substring(idx).trim()};
+        }
+        return new String[]{script, ""};
     }
 
     private static Object evalNonJsSeed(Page page, String rule, LegadoJsRuntime.EvalContext ctx, boolean keepElements) {
@@ -426,6 +521,12 @@ public final class RuleEngine {
                 || selector.contains("<js>") || selector.startsWith("@get:") || selector.contains("@get:")) {
             OnlineReaderAddon.warn("在线书源规则含 JS/变量计算，本版不支持: {}", trim(selector));
             return List.of();
+        }
+
+        // || 或 && 分段内的纯字面量（如 "tag.span@text||末世" 或 "🔖标签：&&.tag@text"）直接作为文本返回，
+        // 不送入 CSS 解析器产生无意义的 "CSS 选择器无效" 警告。
+        if (!keepElements && !selector.isEmpty() && isLiteral(selector)) {
+            return List.of(finalizeText(selector, subbed, options));
         }
 
         // 取数后缀先定下来：分派时要用（XPath 表达式尾部的 @href 得剥掉才交给 Xalan），
@@ -773,8 +874,10 @@ public final class RuleEngine {
 
     private static boolean isJsonSelector(Page page, String selector) {
         if (selector == null || selector.isEmpty()) return false;
-        if (selector.startsWith("@json:") || selector.startsWith("@Json:")
-                || selector.startsWith("JSON:$.") || selector.startsWith("$.")
+        if (selector.regionMatches(true, 0, "@json:", 0, 6)
+                || selector.regionMatches(true, 0, "json:$.", 0, 7)
+                || selector.regionMatches(true, 0, "json:$[", 0, 7)
+                || selector.startsWith("$.")
                 || selector.startsWith("$[")) {
             return true;
         }
@@ -848,7 +951,7 @@ public final class RuleEngine {
      */
     private static boolean isLiteral(String body) {
         if (body.contains("@") || body.startsWith("$") || body.startsWith("//")
-                || body.startsWith("JSON:")) return false;
+                || body.regionMatches(true, 0, "json:", 0, 5)) return false;
         if (body.startsWith("class.") || body.startsWith("tag.") || body.startsWith("id.")) return false;
         if (body.equals("children")) return false;
         if (body.indexOf('.') >= 0 || body.indexOf('#') >= 0 || body.indexOf('[') >= 0
@@ -1089,9 +1192,9 @@ public final class RuleEngine {
     }
 
     private static String stripJsonPrefix(String expr) {
-        if (expr.startsWith("@@")) return expr.substring(2);
-        if (expr.startsWith("@json:") || expr.startsWith("@Json:")) return expr.substring(6);
-        if (expr.startsWith("JSON:")) return expr.substring(5);
+        if (expr.startsWith("@@")) return expr.substring(2).trim();
+        if (expr.regionMatches(true, 0, "@json:", 0, 6)) return expr.substring(6).trim();
+        if (expr.regionMatches(true, 0, "json:", 0, 5)) return expr.substring(5).trim();
         return expr;
     }
 
@@ -1134,6 +1237,17 @@ public final class RuleEngine {
             else if (node.isJsonObject()) for (var ent : node.getAsJsonObject().entrySet()) walk(ent.getValue(), steps, idx + 1, out);
             return;
         }
+        if (step.startsWith("?(") && step.endsWith(")")) {
+            String cond = step.substring(2, step.length() - 1).trim();
+            if (node.isJsonArray()) {
+                for (JsonElement c : node.getAsJsonArray()) {
+                    if (matchesJsonFilter(c, cond)) walk(c, steps, idx + 1, out);
+                }
+            } else if (node.isJsonObject()) {
+                if (matchesJsonFilter(node, cond)) walk(node, steps, idx + 1, out);
+            }
+            return;
+        }
         if (step.equals("**")) {   // $..key 的另一半：任意深度同名 key
             collectKey(node, steps.get(Math.min(idx + 1, steps.size() - 1)), out);
             if (idx + 1 < steps.size()) {
@@ -1156,6 +1270,36 @@ public final class RuleEngine {
                 for (JsonElement c : node.getAsJsonArray()) walk(c, steps, idx, out);
             }
         }
+    }
+
+    private static boolean matchesJsonFilter(JsonElement elem, String cond) {
+        if (elem == null || !elem.isJsonObject() || cond.isEmpty()) return false;
+        var obj = elem.getAsJsonObject();
+        String expr = cond.startsWith("@.") ? cond.substring(2).trim() : cond;
+        int eq = expr.indexOf("==");
+        if (eq > 0) {
+            String key = expr.substring(0, eq).trim();
+            String expected = expr.substring(eq + 2).trim();
+            if ((expected.startsWith("'") && expected.endsWith("'"))
+                    || (expected.startsWith("\"") && expected.endsWith("\""))) {
+                expected = expected.substring(1, expected.length() - 1);
+            }
+            if (!obj.has(key) || obj.get(key).isJsonNull()) return false;
+            return expected.equals(jsonText(obj.get(key)));
+        }
+        int ne = expr.indexOf("!=");
+        if (ne > 0) {
+            String key = expr.substring(0, ne).trim();
+            String expected = expr.substring(ne + 2).trim();
+            if ((expected.startsWith("'") && expected.endsWith("'"))
+                    || (expected.startsWith("\"") && expected.endsWith("\""))) {
+                expected = expected.substring(1, expected.length() - 1);
+            }
+            if (!obj.has(key) || obj.get(key).isJsonNull()) return true;
+            return !expected.equals(jsonText(obj.get(key)));
+        }
+        // 存在性过滤，例如 ?(@.novelName)
+        return obj.has(expr) && !obj.get(expr).isJsonNull() && !jsonText(obj.get(expr)).isEmpty();
     }
 
     /** {@code **} 的收集：整棵子树里 key 匹配的节点都收下 */

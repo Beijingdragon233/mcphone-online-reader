@@ -156,6 +156,7 @@ public class OnlineRuleTest {
         realLogBugfixesAndLenientTls();
         deepLogBugfixesAndBookDetail();
         cookiesAndRateLimiterTest();
+        rhinoRegExpAndRuleTemplateFixes();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -1573,5 +1574,65 @@ public class OnlineRuleTest {
         eq(cands.get(0).url(), "https://img.test/a.jpg", "首选封面排在首位");
         eq(cands.get(1).url(), "https://img.test/b.jpg", "跳过空封面并收录下一个备用源封面");
         eq(cands.get(1).referer(), "https://s3.test/b/3", "备用封面携带各自来源的 Referer");
+    }
+
+    // ============================================================
+    //  24. Rhino RegExpProxy、安全 Packages 垫片、@js 前置模板与后置 ##、
+    //      @JSon 大小写/过滤谓词与分段纯字面量回归测试
+    // ============================================================
+
+    static void rhinoRegExpAndRuleTemplateFixes() {
+        // 1. 书海阁子风格：{{@@...}} 前置模板 + @js: + java.toNumChapter + 末行顶格 ## 替换
+        String shgHtml = "<dl><a href=\"/1\">旧章</a><a href=\"/2\">第一百二十三章归来</a><span>2026-12-13</span></dl>";
+        RuleEngine.Page shgPage = new RuleEngine.Page(HtmlParser.parse(shgHtml).select("dl").get(0), "https://www.shuhaige.net");
+        LegadoJsRuntime.EvalContext jsCtx = LegadoJsRuntime.EvalContext.simple("https://www.shuhaige.net");
+        String shgRule = """
+                {{@@a.-1@text}}･{{@@span.-1@text}}
+                @js:result.replace(/第([零一二三四五六七八九十百千]+)章/g, java.toNumChapter(result))
+                ##(章)([^\\s･]+)(･)##$1 $2 $3""";
+        if (LegadoJsRuntime.isAvailable()) {
+            String shgOut = RuleEngine.eval(shgPage, shgRule, jsCtx);
+            check(shgOut.contains("第123章 归来") && shgOut.contains("2026-12-13"),
+                    "书海阁子 {{@@...}} + @js: + java.toNumChapter + 末行 ## 替换完整可用，实际: " + shgOut);
+
+            // 2. Packages.javax.crypto.Cipher AES-GCM + Base64 + java.lang.String + MessageDigest + TextUtils
+            String cryptoShimOut = LegadoJsRuntime.evalToString("""
+                    var keyB = Packages.java.util.Base64.getDecoder().decode('MDEyMzQ1Njc4OWFiY2RlZg==');
+                    var ivB = Packages.java.util.Base64.getDecoder().decode('MTIzNDU2Nzg5MDEy');
+                    var enc = Packages.javax.crypto.Cipher.getInstance('AES/GCM/NoPadding');
+                    var ks = new Packages.javax.crypto.spec.SecretKeySpec(keyB, 'AES');
+                    var spec = new Packages.javax.crypto.spec.GCMParameterSpec(128, ivB);
+                    enc.init(1, ks, spec);
+                    var ct = enc.doFinal(new Packages.java.lang.String('hello-番茄').getBytes('UTF-8'));
+                    var b64 = Packages.java.util.Base64.getEncoder().encodeToString(ct);
+                    var dec = Packages.javax.crypto.Cipher.getInstance('AES/GCM/NoPadding');
+                    dec.init(2, ks, spec);
+                    var plain = String(new Packages.java.lang.String(dec.doFinal(Packages.android.util.Base64.decode(b64, 0)), 'UTF-8'));
+                    var md = Packages.java.security.MessageDigest.getInstance('MD5').digest(new Packages.java.lang.String('abc').getBytes('UTF-8'));
+                    var emptyChk = Packages.android.text.TextUtils.isEmpty('') + ':' + Packages.android.text.TextUtils.isEmpty('x');
+                    var rxChk = 'abc中文123'.match(/[^\\x00-\\xff]+/g).join('');
+                    plain + '|' + md.length + '|' + emptyChk + '|' + rxChk;
+                    """, "", jsCtx);
+            eq(cryptoShimOut, "hello-番茄|16|true:false|中文",
+                    "Packages AES-GCM / Base64 / String / MessageDigest / TextUtils / RegExp 全部正常");
+
+            // 3. 多线程连续 RegExp 求值稳定
+            String rx2 = LegadoJsRuntime.evalToString("new RegExp('\\\\d+').exec('id=42')[0]", "", jsCtx);
+            eq(rx2, "42", "后续共享作用域 eval 中 new RegExp 稳定可用");
+        }
+
+        // 4. @JSon: 大小写不敏感 + JSONPath [?(@.novelName)] 过滤谓词
+        RuleEngine.Page jPage = RuleEngine.Page.ofJson(
+                "[{\"id\":1,\"novelName\":\"剑来\"},{\"id\":2,\"ad\":\"推广\"},{\"id\":3,\"novelName\":\"间客\"}]",
+                "https://api.test/");
+        eq(RuleEngine.evalList(jPage, "@JSon:$.*[?(@.novelName)]", null).size(), 2,
+                "@JSon:$.*[?(@.novelName)] 大小写不敏感且正确过滤含 novelName 的元素");
+        eq(RuleEngine.eval(jPage, "@JSon:$.*[?(@.novelName=='间客')].id"), "3",
+                "JSONPath 等值过滤谓词正确命中");
+
+        // 5. || 与 && 分段中的中文/Emoji 纯字面量不再误判为无效 CSS 选择器
+        RuleEngine.Page tagPage = RuleEngine.Page.ofHtml("<div><span class=\"t\">玄幻</span></div>", "https://t.test/");
+        eq(RuleEngine.eval(tagPage, ".missing@text||末世"), "末世", "|| 兜底中文字面量直接返回");
+        eq(RuleEngine.eval(tagPage, "🔖标签：&&.t@text"), "🔖标签：玄幻", "&& 中的 Emoji 字面量正常拼接");
     }
 }

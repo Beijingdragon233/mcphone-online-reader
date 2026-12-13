@@ -94,11 +94,92 @@ public final class LegadoJsRuntime {
             var Packages = {
               java: {
                 lang: {
-                  Thread: { sleep: function(ms) { java._sleep(ms); } }
+                  Thread: { sleep: function(ms) { java._sleep(ms); } },
+                  String: function(val, cs) {
+                    var str = (typeof val === 'string') ? val : java.bytesToStr(val, cs || 'UTF-8');
+                    return {
+                      getBytes: function(enc) { return java.strToBytes(str, enc || 'UTF-8'); },
+                      toString: function() { return str; },
+                      valueOf: function() { return str; }
+                    };
+                  }
+                },
+                util: {
+                  Base64: {
+                    getDecoder: function() {
+                      return { decode: function(s) { return java.base64DecodeToByteArray(String(s)); } };
+                    },
+                    getEncoder: function() {
+                      return { encodeToString: function(b) { return java._base64EncodeBytes(b); } };
+                    },
+                    getUrlDecoder: function() {
+                      return { decode: function(s) { return java._base64UrlDecodeToBytes(String(s)); } };
+                    },
+                    getUrlEncoder: function() {
+                      return { encodeToString: function(b) { return java._base64UrlEncodeBytes(b); } };
+                    }
+                  }
+                },
+                security: {
+                  MessageDigest: {
+                    getInstance: function(algo) {
+                      return {
+                        digest: function(data) { return java._digestBytes(data, String(algo)); }
+                      };
+                    }
+                  }
+                }
+              },
+              javax: {
+                crypto: {
+                  Cipher: {
+                    ENCRYPT_MODE: 1,
+                    DECRYPT_MODE: 2,
+                    getInstance: function(trans) { return java._createCipher(String(trans)); }
+                  },
+                  spec: {
+                    SecretKeySpec: function(keyBytes, algo) {
+                      return { __kind: 'SecretKeySpec', key: keyBytes, algorithm: String(algo) };
+                    },
+                    GCMParameterSpec: function(tLen, ivBytes) {
+                      return { __kind: 'GCMParameterSpec', tLen: Number(tLen), iv: ivBytes };
+                    },
+                    IvParameterSpec: function(ivBytes) {
+                      return { __kind: 'IvParameterSpec', iv: ivBytes };
+                    }
+                  }
+                }
+              },
+              android: {
+                util: {
+                  Base64: {
+                    DEFAULT: 0,
+                    NO_WRAP: 2,
+                    URL_SAFE: 8,
+                    decode: function(s, flags) { return java._androidBase64Decode(String(s), flags || 0); },
+                    encodeToString: function(b, flags) { return java._androidBase64Encode(b, flags || 0); }
+                  }
+                },
+                text: {
+                  TextUtils: {
+                    isEmpty: function(s) { return s === null || s === undefined || String(s).length === 0; }
+                  }
                 }
               },
               org: org
             };
+            function JavaImporter() {
+              var out = {};
+              for (var i = 0; i < arguments.length; i++) {
+                var pkg = arguments[i];
+                if (pkg && typeof pkg === 'object') {
+                  for (var k in pkg) {
+                    if (Object.prototype.hasOwnProperty.call(pkg, k)) out[k] = pkg[k];
+                  }
+                }
+              }
+              return out;
+            }
             """;
 
     private static volatile EngineHandles engine;
@@ -218,6 +299,7 @@ public final class LegadoJsRuntime {
             if (h.setClassShutter != null && h.classShutterProxy != null) {
                 h.setClassShutter.invoke(cx, h.classShutterProxy);
             }
+            ensureRegExpProxy(h, cx);
 
             Object scope = createEvalScope(h, cx);
 
@@ -361,7 +443,9 @@ public final class LegadoJsRuntime {
         try {
             execCachedOrEval(h, cx, scope, trimmed, "jsLib.js");
         } catch (Throwable t) {
-            OnlineReaderAddon.warn("jsLib 预加载失败: {}", t.toString());
+            Throwable root = (t instanceof InvocationTargetException ite && ite.getCause() != null)
+                    ? ite.getCause() : t;
+            OnlineReaderAddon.warn("jsLib 预加载失败: {}", root.toString());
         }
     }
 
@@ -375,9 +459,11 @@ public final class LegadoJsRuntime {
                 return child;
             }
         }
-        return h.initSafeStandardObjects != null
+        Object fallback = h.initSafeStandardObjects != null
                 ? h.initSafeStandardObjects.invoke(cx)
                 : h.initStandardObjects.invoke(cx);
+        ensureRegExpRegistered(h, fallback);
+        return fallback;
     }
 
     private static Object ensureSharedSealedScope(EngineHandles h, Object cx) {
@@ -388,6 +474,7 @@ public final class LegadoJsRuntime {
                 Object base = h.initSafeStandardObjects != null
                         ? h.initSafeStandardObjects.invoke(cx)
                         : h.initStandardObjects.invoke(cx);
+                ensureRegExpRegistered(h, base);
                 h.sealObject.invoke(base);
                 sharedSealedScope = base;
             } catch (Throwable ignored) {
@@ -395,6 +482,34 @@ public final class LegadoJsRuntime {
             }
             sharedScopeAttempted = true;
             return sharedSealedScope;
+        }
+    }
+
+    /**
+     * MCphone 私有重定位 Rhino 1.9.1 在 Fabric/NeoForge 模块类加载器下，ServiceLoader 可能加载不到
+     * {@code RegExpLoader}，导致 {@code Context.getRegExpProxy()} 为 null 并抛出“正则表达式不可用”。
+     * 此处在每次 Context.enter() 后按需直接注入 {@code RegExpImpl}。
+     */
+    private static void ensureRegExpProxy(EngineHandles h, Object cx) {
+        if (h.getRegExpProxy == null || h.setRegExpProxy == null || h.regExpImplCtor == null) return;
+        try {
+            if (h.getRegExpProxy.invoke(null, cx) == null) {
+                Object proxy = h.regExpImplCtor.newInstance();
+                h.setRegExpProxy.invoke(null, cx, proxy);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void ensureRegExpRegistered(EngineHandles h, Object scope) {
+        if (h.regExpImplCtor == null || h.regExpRegister == null || h.getProperty == null || h.notFoundSentinel == null) return;
+        try {
+            Object existing = h.getProperty.invoke(null, scope, "RegExp");
+            if (existing == null || existing == h.notFoundSentinel) {
+                Object proxy = h.regExpImplCtor.newInstance();
+                h.regExpRegister.invoke(proxy, scope, Boolean.TRUE);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -696,7 +811,7 @@ public final class LegadoJsRuntime {
             if (rule == null || rule.isBlank()) return List.of();
             String t = rule.trim();
             if (t.startsWith("$.") || t.startsWith("$[") || t.startsWith("$..")
-                    || t.startsWith("@json:") || t.startsWith("@Json:")) {
+                    || t.regionMatches(true, 0, "@json:", 0, 6)) {
                 String json = _jsonPathJson(content, t);
                 try {
                     return handles.evaluateString.invoke(cx, scope, "(" + (json.isEmpty() ? "[]" : json) + ")",
@@ -1063,6 +1178,71 @@ public final class LegadoJsRuntime {
 
         public String t2s(String s) { return s == null ? "" : s; }
         public String s2t(String s) { return s == null ? "" : s; }
+
+        /** 将中文数字章节号（如“第一百二十三章”）转换为阿拉伯数字（“第123章”），兼容 Legado java.toNumChapter。 */
+        public String toNumChapter(String s) {
+            if (s == null || s.isEmpty()) return "";
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("第([零〇一二两三四五六七八九十百千万亿]+)([章节回卷集部篇])")
+                    .matcher(s);
+            StringBuilder sb = new StringBuilder(s.length());
+            while (m.find()) {
+                long num = parseChineseNum(m.group(1));
+                String rep = num > 0 ? ("第" + num + m.group(2)) : m.group(0);
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
+            }
+            m.appendTail(sb);
+            return sb.toString();
+        }
+
+        public String _base64EncodeBytes(Object bytesObj) {
+            return Base64.getEncoder().encodeToString(toByteArray(bytesObj));
+        }
+
+        public byte[] _base64UrlDecodeToBytes(String str) {
+            if (str == null || str.isBlank()) return new byte[0];
+            try {
+                return Base64.getUrlDecoder().decode(str.replaceAll("\\s+", ""));
+            } catch (Exception e) {
+                return base64DecodeToByteArray(str);
+            }
+        }
+
+        public String _base64UrlEncodeBytes(Object bytesObj) {
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(toByteArray(bytesObj));
+        }
+
+        public byte[] _androidBase64Decode(String str, int flags) {
+            if (str == null || str.isBlank()) return new byte[0];
+            String cleaned = str.replaceAll("\\s+", "");
+            try {
+                if ((flags & 8) != 0) return Base64.getUrlDecoder().decode(cleaned);
+                return Base64.getDecoder().decode(cleaned);
+            } catch (Exception e) {
+                return new byte[0];
+            }
+        }
+
+        public String _androidBase64Encode(Object bytesObj, int flags) {
+            byte[] data = toByteArray(bytesObj);
+            Base64.Encoder enc = (flags & 8) != 0 ? Base64.getUrlEncoder() : Base64.getEncoder();
+            if ((flags & 1) != 0) enc = enc.withoutPadding();
+            return enc.encodeToString(data);
+        }
+
+        public byte[] _digestBytes(Object dataObj, String algorithm) {
+            byte[] data = toByteArray(dataObj);
+            String algo = (algorithm == null || algorithm.isBlank()) ? "SHA-256" : algorithm.trim();
+            try {
+                return MessageDigest.getInstance(algo).digest(data);
+            } catch (Exception e) {
+                return new byte[0];
+            }
+        }
+
+        public CipherBridge _createCipher(String transformation) {
+            return new CipherBridge(transformation);
+        }
 
         public String log(Object msg) {
             String text = stringify(msg);
@@ -1648,7 +1828,7 @@ public final class LegadoJsRuntime {
     static List<JsonElement> evalSimpleJsonPath(JsonElement root, String expr) {
         if (root == null || expr == null || expr.isBlank()) return List.of();
         String p = expr.trim();
-        if (p.startsWith("@json:") || p.startsWith("@Json:")) p = p.substring(6).trim();
+        if (p.regionMatches(true, 0, "@json:", 0, 6)) p = p.substring(6).trim();
         if (p.startsWith("$")) p = p.substring(1);
 
         List<String> steps = new ArrayList<>();
@@ -1808,6 +1988,27 @@ public final class LegadoJsRuntime {
             Method arrayGet = scriptableCls.getMethod("get", int.class, scriptableCls);
             Method getIds = scriptableCls.getMethod("getIds");
             Method getByName = scriptableCls.getMethod("get", String.class, scriptableCls);
+            Method getProperty = findOptionalMethod(scriptableObjectCls, "getProperty", scriptableCls, String.class);
+            Object notFoundSentinel = null;
+            try {
+                notFoundSentinel = scriptableCls.getField("NOT_FOUND").get(null);
+            } catch (Throwable ignored) {
+            }
+
+            Method getRegExpProxy = null;
+            Method setRegExpProxy = null;
+            Constructor<?> regExpImplCtor = null;
+            Method regExpRegister = null;
+            try {
+                Class<?> scriptRuntimeCls = Class.forName(pkg + ".ScriptRuntime", true, cl);
+                Class<?> regExpProxyCls = Class.forName(pkg + ".RegExpProxy", true, cl);
+                Class<?> regExpImplCls = Class.forName(pkg + ".regexp.RegExpImpl", true, cl);
+                getRegExpProxy = scriptRuntimeCls.getMethod("getRegExpProxy", contextCls);
+                setRegExpProxy = scriptRuntimeCls.getMethod("setRegExpProxy", contextCls, regExpProxyCls);
+                regExpImplCtor = regExpImplCls.getConstructor();
+                regExpRegister = findOptionalMethod(regExpImplCls, "register", scriptableObjectCls, boolean.class);
+            } catch (Throwable ignored) {
+            }
 
             Method setClassShutter = null;
             Object shutterProxy = null;
@@ -1830,7 +2031,8 @@ public final class LegadoJsRuntime {
                     newObject, setPrototype, setParentScope, sealObject,
                     javaToJS, putProperty,
                     setClassShutter, shutterProxy, undefinedCls, wrapperCls, unwrap,
-                    nativeArrayCls, nativeObjectCls, arrayLength, arrayGet, getIds, getByName);
+                    nativeArrayCls, nativeObjectCls, arrayLength, arrayGet, getIds, getByName,
+                    getProperty, notFoundSentinel, getRegExpProxy, setRegExpProxy, regExpImplCtor, regExpRegister);
         } catch (Throwable ignored) {
             return null;
         }
@@ -1940,6 +2142,140 @@ public final class LegadoJsRuntime {
             Method arrayLength,
             Method arrayGet,
             Method getIds,
-            Method getByName
+            Method getByName,
+            Method getProperty,
+            Object notFoundSentinel,
+            Method getRegExpProxy,
+            Method setRegExpProxy,
+            Constructor<?> regExpImplCtor,
+            Method regExpRegister
     ) {}
+
+    /** 纯内存受控 Cipher 桥（供 Legado 脚本通过 Packages.javax.crypto.Cipher 执行 AES-GCM/CBC/ECB 等加解密）。 */
+    public static final class CipherBridge {
+        private final String transformation;
+        private javax.crypto.Cipher cipher;
+
+        CipherBridge(String transformation) {
+            this.transformation = (transformation == null || transformation.isBlank())
+                    ? "AES/ECB/PKCS5Padding" : transformation.trim();
+        }
+
+        public void init(int opmode, Object keySpec) throws Exception {
+            init(opmode, keySpec, null);
+        }
+
+        public void init(int opmode, Object keySpec, Object paramSpec) throws Exception {
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance(transformation);
+            byte[] keyBytes = extractBytesField(keySpec, "key");
+            String algo = extractStringField(keySpec, "algorithm");
+            if (algo == null || algo.isBlank()) {
+                int slash = transformation.indexOf('/');
+                algo = slash > 0 ? transformation.substring(0, slash) : transformation;
+            }
+            javax.crypto.spec.SecretKeySpec secretKey = new javax.crypto.spec.SecretKeySpec(keyBytes, algo);
+            if (paramSpec == null) {
+                c.init(opmode, secretKey);
+            } else {
+                String kind = extractStringField(paramSpec, "__kind");
+                byte[] ivBytes = extractBytesField(paramSpec, "iv");
+                if ("GCMParameterSpec".equals(kind)) {
+                    int tLen = extractIntField(paramSpec, "tLen", 128);
+                    c.init(opmode, secretKey, new javax.crypto.spec.GCMParameterSpec(tLen, ivBytes));
+                } else {
+                    c.init(opmode, secretKey, new javax.crypto.spec.IvParameterSpec(ivBytes));
+                }
+            }
+            this.cipher = c;
+        }
+
+        public byte[] doFinal(Object input) throws Exception {
+            if (cipher == null) throw new IllegalStateException("Cipher not initialized");
+            return cipher.doFinal(toByteArray(input));
+        }
+
+        private static Object readProp(Object obj, String name) {
+            if (obj == null) return null;
+            if (obj instanceof Map<?, ?> map) return map.get(name);
+            EngineHandles h = resolveEngine();
+            if (h != null && h.getByName != null) {
+                try {
+                    Object v = h.getByName.invoke(obj, name, obj);
+                    if (v == null || v == h.notFoundSentinel || h.undefinedCls.isInstance(v)) return null;
+                    return h.unwrap != null && h.wrapperCls.isInstance(v) ? h.unwrap.invoke(v) : v;
+                } catch (Throwable ignored) {
+                }
+            }
+            return null;
+        }
+
+        private static byte[] extractBytesField(Object obj, String name) {
+            Object v = readProp(obj, name);
+            return v == null ? toByteArray(obj) : toByteArray(v);
+        }
+
+        private static String extractStringField(Object obj, String name) {
+            Object v = readProp(obj, name);
+            return v == null ? "" : stringify(v);
+        }
+
+        private static int extractIntField(Object obj, String name, int def) {
+            Object v = readProp(obj, name);
+            if (v instanceof Number n) return n.intValue();
+            if (v != null) {
+                try { return Integer.parseInt(stringify(v).trim()); } catch (NumberFormatException ignored) {}
+            }
+            return def;
+        }
+    }
+
+    private static long parseChineseNum(String cn) {
+        if (cn == null || cn.isEmpty()) return -1;
+        long total = 0;
+        long section = 0;
+        long num = 0;
+        boolean any = false;
+        for (int i = 0; i < cn.length(); i++) {
+            char c = cn.charAt(i);
+            int d = switch (c) {
+                case '零', '〇' -> 0;
+                case '一' -> 1;
+                case '二', '两' -> 2;
+                case '三' -> 3;
+                case '四' -> 4;
+                case '五' -> 5;
+                case '六' -> 6;
+                case '七' -> 7;
+                case '八' -> 8;
+                case '九' -> 9;
+                default -> -1;
+            };
+            if (d >= 0) {
+                num = d;
+                any = true;
+                continue;
+            }
+            long unit = switch (c) {
+                case '十' -> 10;
+                case '百' -> 100;
+                case '千' -> 1000;
+                case '万' -> 10_000;
+                case '亿' -> 100_000_000;
+                default -> -1;
+            };
+            if (unit < 0) return -1;
+            any = true;
+            if (unit >= 10_000) {
+                section = (section + num) * unit;
+                total += section;
+                section = 0;
+                num = 0;
+            } else {
+                long factor = (num == 0 && unit == 10 && section == 0 && total == 0) ? 1 : num;
+                section += factor * unit;
+                num = 0;
+            }
+        }
+        return any ? total + section + num : -1;
+    }
 }
