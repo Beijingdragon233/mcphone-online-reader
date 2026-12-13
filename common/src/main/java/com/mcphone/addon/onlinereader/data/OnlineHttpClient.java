@@ -489,7 +489,7 @@ public final class OnlineHttpClient {
                                                   int timeoutMs, HttpClient.Version forceVersion) {
         Map<String, String> merged = new LinkedHashMap<>();
         merged.put("User-Agent", DEFAULT_UA);
-        merged.put("Accept", "image/png,image/jpeg,image/gif,image/bmp,*/*;q=0.5");
+        merged.put("Accept", "image/png,image/jpeg,image/gif,image/bmp,image/webp;q=0.8,image/heic;q=0.7,image/avif;q=0.7,*/*;q=0.5");
         merged.put("Accept-Encoding", "gzip, deflate");
         merged.put("Referer", referer != null && !referer.isBlank() ? referer.trim() : schemeHost(uri));
 

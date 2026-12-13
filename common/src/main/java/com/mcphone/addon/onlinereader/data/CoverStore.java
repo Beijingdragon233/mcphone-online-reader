@@ -11,6 +11,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -57,6 +58,11 @@ public final class CoverStore {
 
     private static final ConcurrentHashMap<String, InFlight> IN_FLIGHT = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Long> FAILED = new ConcurrentHashMap<>();
+
+    private static volatile boolean mediaBridgeProbeDone;
+    private static volatile Method mcphoneMediaDecodePng;
+    private static volatile Method lib325DecodeImageWithMax;
+    private static volatile Method lib325DecodeImagePlain;
 
     private record Listener(Consumer<Path> onReady, Runnable onFail) {}
 
@@ -219,7 +225,8 @@ public final class CoverStore {
                     normalizedUrl, referer, headers, OnlineHttpClient.MAX_IMAGE_BYTES);
             byte[] png = normalizeToPng(raw, DEFAULT_MAX_WIDTH, DEFAULT_MAX_HEIGHT);
             if (png == null || png.length == 0) {
-                finishFailure(normalizedUrl, "无法解码或归一化封面图片");
+                String hint = detectUnsupportedFormatHint(raw);
+                finishFailure(normalizedUrl, hint != null ? hint : "无法解码或归一化封面图片");
                 return;
             }
 
@@ -279,18 +286,18 @@ public final class CoverStore {
     }
 
     /**
-     * 将任意受 ImageIO 支持的原始图片字节（JPG/PNG/GIF/BMP）解码，居中裁切为
-     * {@code maxW : maxH}（通常为 3:4 竖版封面）并高质量缩放到不超过 {@code maxW × maxH}，
+     * 将原始图片字节（JPG/PNG/GIF/BMP，以及安装 {@code lib325} 0.3.0+ 时的 HEIC/HEIF/WebP/AVIF/JXL）解码，
+     * 居中裁切为 {@code maxW : maxH}（通常为 3:4 竖版封面）并高质量缩放到不超过 {@code maxW × maxH}，
      * 最终编码为标准 32-bit ARGB PNG 字节数组。
      *
-     * <p>遇到损坏字节、HTML 错误页、解压炸弹或不受支持的格式（如无插件时的 WebP）时
-     * 静默返回 {@code null}，不抛异常。
+     * <p>遇到损坏字节、HTML 错误页、解压炸弹或当前环境无法解码的格式时静默返回 {@code null}，不抛异常。
      */
     public static byte[] normalizeToPng(byte[] rawBytes, int maxW, int maxH) {
         if (rawBytes == null || rawBytes.length == 0 || maxW <= 0 || maxH <= 0) {
             return null;
         }
-        BufferedImage src = decodeSafely(rawBytes);
+        int decodeHintDim = Math.max(256, Math.max(maxW, maxH) * 2);
+        BufferedImage src = decodeSafely(rawBytes, decodeHintDim);
         if (src == null) return null;
 
         int sw = src.getWidth();
@@ -343,8 +350,27 @@ public final class CoverStore {
         }
     }
 
-    /** 先经 ImageReader 校验尺寸避免解压炸弹，再解码为 BufferedImage。 */
-    private static BufferedImage decodeSafely(byte[] rawBytes) {
+    /**
+     * 先经 JDK {@code ImageReader} 校验尺寸并解码（零跨进程开销）；
+     * 若格式不受 JDK 内置 ImageIO 支持（如 HEIC/HEIF/WebP/AVIF/JXL），则依次软探测并回退至：
+     * <ol>
+     *   <li>{@code com.mcphone.media.api.McphoneMediaApi#decodeImageToPng(byte[], int, int, boolean)}（复合多媒体库，含自定义 ImageCodec SPI + lib325 桥）；</li>
+     *   <li>{@code com.lib325.api.Lib325Api#decodeImageToPng(byte[], int)}（未装 mcphone-media 时的直接系统桥兜底）。</li>
+     * </ol>
+     */
+    private static BufferedImage decodeSafely(byte[] rawBytes, int maxHintDim) {
+        BufferedImage direct = decodeWithImageIo(rawBytes);
+        if (direct != null) {
+            return direct;
+        }
+        byte[] convertedPng = decodeViaExternalBridge(rawBytes, maxHintDim);
+        if (convertedPng != null && convertedPng.length > 8) {
+            return decodeWithImageIo(convertedPng);
+        }
+        return null;
+    }
+
+    private static BufferedImage decodeWithImageIo(byte[] rawBytes) {
         try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(rawBytes))) {
             if (iis == null) return null;
             Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
@@ -365,6 +391,70 @@ public final class CoverStore {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static byte[] decodeViaExternalBridge(byte[] rawBytes, int maxHintDim) {
+        if (!mediaBridgeProbeDone) {
+            synchronized (CoverStore.class) {
+                if (!mediaBridgeProbeDone) {
+                    try {
+                        Class<?> mediaApi = Class.forName("com.mcphone.media.api.McphoneMediaApi");
+                        mcphoneMediaDecodePng = mediaApi.getMethod(
+                                "decodeImageToPng", byte[].class, int.class, int.class, boolean.class);
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        Class<?> api = Class.forName("com.lib325.api.Lib325Api");
+                        try {
+                            lib325DecodeImageWithMax = api.getMethod("decodeImageToPng", byte[].class, int.class);
+                        } catch (NoSuchMethodException ignored) {
+                        }
+                        try {
+                            lib325DecodeImagePlain = api.getMethod("decodeImageToPng", byte[].class);
+                        } catch (NoSuchMethodException ignored) {
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        mediaBridgeProbeDone = true;
+                    }
+                }
+            }
+        }
+        try {
+            Method mediaM = mcphoneMediaDecodePng;
+            if (mediaM != null) {
+                Object res = mediaM.invoke(null, rawBytes, maxHintDim, maxHintDim, false);
+                if (res instanceof byte[] b && b.length > 8) return b;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Method m = lib325DecodeImageWithMax;
+            if (m != null) {
+                Object res = m.invoke(null, rawBytes, maxHintDim);
+                return res instanceof byte[] b ? b : null;
+            }
+            Method plain = lib325DecodeImagePlain;
+            if (plain != null) {
+                Object res = plain.invoke(null, (Object) rawBytes);
+                return res instanceof byte[] b ? b : null;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String detectUnsupportedFormatHint(byte[] raw) {
+        if (raw == null || raw.length < 12) return null;
+        if (raw[4] == 'f' && raw[5] == 't' && raw[6] == 'y' && raw[7] == 'p') {
+            String brand = new String(raw, 8, 4, StandardCharsets.US_ASCII);
+            return "无法解码 HEIC/AVIF 封面 (ftyp" + brand + ")，请安装 lib325 0.3.0+ 并确认系统具备 HEIF/HEVC 解码器";
+        }
+        if (raw[0] == 'R' && raw[1] == 'I' && raw[2] == 'F' && raw[3] == 'F'
+                && raw[8] == 'W' && raw[9] == 'E' && raw[10] == 'B' && raw[11] == 'P') {
+            return "无法解码 WebP 封面，请安装 lib325 0.3.0+";
+        }
+        return null;
     }
 
     /** 两段渐进缩放并统一输出 TYPE_INT_ARGB，保证缩略图锐利且 NativeImage 稳定读取。 */
