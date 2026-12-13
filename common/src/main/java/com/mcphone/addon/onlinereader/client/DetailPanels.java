@@ -7,6 +7,7 @@ import com.mcphone.addon.onlinereader.data.OnlineSourceLibrary;
 import com.mcphone.addon.onlinereader.data.ProgressStore;
 import com.mcphone.addon.onlinereader.data.SourceDiagnostics;
 import com.mcphone.modernui.api.i18n.ModernI18n;
+import com.mcphone.modernui.api.motion.SmoothValue;
 import com.mcphone.modernui.api.render.AeroGraphics;
 import com.mcphone.modernui.api.theme.AeroPalette;
 import com.mcphone.modernui.api.widget.AbstractModernWidget;
@@ -316,6 +317,12 @@ final class DetailPanels {
         private final Widgets.Btn pickShort;
         private final Widgets.Btn pickIcon;
 
+        private final SmoothValue scroll = new SmoothValue(0f, 16f);
+        private float maxScroll;
+        private boolean draggingScroll;
+        private int viewTop;
+        private int viewBottom;
+
         HitDetail(boolean pane,
                   BiConsumer<AggregatedHit, BookOrigin> onOpen,
                   Consumer<AggregatedHit> onPickOrigin) {
@@ -339,7 +346,13 @@ final class DetailPanels {
         }
 
         void setSelected(AggregatedHit hit) {
+            boolean changed = this.selected != hit;
             this.selected = hit;
+            if (changed) {
+                scroll.snap(0f);
+                maxScroll = 0f;
+                draggingScroll = false;
+            }
         }
 
         private int pad() {
@@ -404,23 +417,80 @@ final class DetailPanels {
                     : selected.intro().strip();
         }
 
+        private String sourceLine() {
+            if (selected == null) return "";
+            return selected.originCount() > 1
+                    ? (selected.sourceName() + " · " + tr("mcphoneonlinereader.source.count_short", "%s源", selected.originCount()))
+                    : selected.sourceName();
+        }
+
+        private record MeasuredLayout(
+                int cw,
+                int ch,
+                int titleLineH,
+                List<String> titleLines,
+                List<String> authorLines,
+                List<String> sourceLines,
+                int heroHeight,
+                List<String> metaLines,
+                List<String> latestLines,
+                List<String> introLines,
+                int contentHeight
+        ) {}
+
+        private MeasuredLayout measureContent(int innerW) {
+            if (selected == null || innerW <= 12) {
+                return new MeasuredLayout(24, 32, 10, List.of(), List.of(), List.of(), 32,
+                        List.of(), List.of(), List.of(), 32);
+            }
+            boolean nw = innerW < NARROW_BELOW;
+            int cw = nw ? 24 : 30;
+            int ch = BookCoverDrawable.heightFor(cw);
+            int titleLineH = nw ? 10 : 11;
+            int tw = Math.max(16, innerW - cw - 6);
+
+            List<String> titleLines = Ui.wrap(selected.title(), Math.max(12, tw - 1), 4);
+            List<String> authorLines = selected.author().isBlank() ? List.of() : Ui.wrap(selected.author(), tw, 2);
+            String src = sourceLine();
+            List<String> sourceLines = src.isBlank() ? List.of() : Ui.wrap(src, tw, 2);
+
+            int rightH = 1 + titleLines.size() * titleLineH;
+            if (!authorLines.isEmpty()) rightH += 1 + authorLines.size() * 10;
+            if (!sourceLines.isEmpty()) rightH += 1 + sourceLines.size() * 10;
+            int heroH = Math.max(ch, rightH);
+
+            String meta = buildKindWordLine(selected);
+            List<String> metaLines = meta.isBlank() ? List.of() : Ui.wrap(meta, innerW, 4);
+
+            List<String> latestLines = selected.lastChapter().isBlank()
+                    ? List.of()
+                    : Ui.wrap(tr("mcphoneonlinereader.search.latest_prefix", "最新：%s", selected.lastChapter()), innerW, 4);
+
+            List<String> introLines = Ui.wrap(intro(), innerW, 120);
+
+            int h = heroH + 6;
+            if (!metaLines.isEmpty()) h += metaLines.size() * 10 + 3;
+            if (!latestLines.isEmpty()) h += latestLines.size() * 10 + 4;
+            if (!introLines.isEmpty()) h += introLines.size() * 10 + 2;
+            return new MeasuredLayout(cw, ch, titleLineH, titleLines, authorLines, sourceLines,
+                    heroH, metaLines, latestLines, introLines, h);
+        }
+
         @Override
         public int preferredHeight(int availableWidth) {
-            int innerW = availableWidth - pad() * 2;
+            int innerW = Math.max(20, availableWidth - pad() * 2);
             syncButtons(innerW);
-            boolean nw = innerW < NARROW_BELOW;
-            int heroH = nw ? 32 : 40;
-            int introLines = Math.min(6, Ui.wrap(intro(), innerW, 6).size());
-            return pad() + heroH + 8 + introLines * 10 + 8 + actions.preferredHeight(innerW) + pad();
+            MeasuredLayout m = measureContent(innerW);
+            return pad() + m.contentHeight() + 6 + actions.preferredHeight(innerW) + pad();
         }
 
         @Override
         public void layout(int x, int y, int width, int height) {
             super.layout(x, y, width, height);
-            int innerW = width - pad() * 2;
+            int innerW = Math.max(20, width - pad() * 2);
             syncButtons(innerW);
             int bh = actions.preferredHeight(innerW);
-            int by = pane ? y + height - pad() - bh : y + preferredHeight(width) - pad() - bh;
+            int by = y + Math.max(0, height - pad() - bh);
             actions.layout(x + pad(), by, innerW, bh);
         }
 
@@ -432,58 +502,93 @@ final class DetailPanels {
             if (selected == null) return;
 
             int pad = pad();
-            int innerW = width - pad * 2;
+            int innerW = Math.max(20, width - pad * 2);
             syncButtons(innerW);
             int bh = actions.preferredHeight(innerW);
-            int by = pane ? y + height - pad - bh : y + preferredHeight(width) - pad - bh;
+            int by = y + Math.max(0, height - pad - bh);
             actions.layout(x + pad, by, innerW, bh);
 
             int ix = x + pad;
-            int cy = y + pad;
-            boolean nw = innerW < NARROW_BELOW;
-            int cw = nw ? 24 : 30;
-            int ch = BookCoverDrawable.heightFor(cw);
-            BookCoverDrawable.drawPlain(g, ix, cy, cw, ch, selected.title(),
-                    selected.coverUrl(), selected.detailUrl(), selected.origins());
+            viewTop = y + pad;
+            viewBottom = Math.max(viewTop, actions.y() - 5);
+            int viewH = Math.max(0, viewBottom - viewTop);
 
-            int tx = ix + cw + 6;
-            int tw = Math.max(16, ix + innerW - tx);
-            int ty = cy + 1;
-            for (String line : Ui.wrap(selected.title(), tw - 1, 2)) {
-                Ui.bold(g, line, tx, ty, p.textPrimary());
-                ty += nw ? 10 : 11;
+            // 预测量：若超出可视高度则预留 5px 给细滚动条并重排文本宽度，防止文字贴住滚动条
+            MeasuredLayout m = measureContent(innerW);
+            boolean scrollable = m.contentHeight() > viewH && viewH > 8;
+            int contentW = scrollable ? Math.max(18, innerW - 5) : innerW;
+            if (scrollable) {
+                m = measureContent(contentW);
+                scrollable = m.contentHeight() > viewH;
             }
-            if (!selected.author().isBlank() && ty + 9 <= cy + ch + 1) {
-                Ui.text(g, g.ellipsize(selected.author(), tw), tx, ty + 1, p.accentColor());
-                ty += 10;
-            }
-            if (ty + 9 <= cy + ch + 1) {
-                String srcLine = selected.originCount() > 1
-                        ? (selected.sourceName() + " · " + tr("mcphoneonlinereader.source.count_short", "%s源", selected.originCount()))
-                        : selected.sourceName();
-                Ui.text(g, g.ellipsize(srcLine, tw), tx, ty + 1, p.textSecondary());
-            }
+            maxScroll = scrollable ? Math.max(0f, m.contentHeight() - viewH) : 0f;
+            if (scroll.target() > maxScroll) scroll.setTarget(maxScroll);
+            if (scroll.value() > maxScroll) scroll.snap(maxScroll);
+            float scrollOff = scroll.update(g.deltaSeconds());
 
-            int introY = cy + ch + 7;
-            int maxY = actions.y() - 5;
+            final MeasuredLayout layout = m;
+            g.clipped(ix, viewTop, innerW, viewH, () -> {
+                int cy = viewTop - Math.round(scrollOff);
+                BookCoverDrawable.drawPlain(g, ix, cy, layout.cw(), layout.ch(), selected.title(),
+                        selected.coverUrl(), selected.detailUrl(), selected.origins());
 
-            // 可选分类 / 字数胶囊 + 最新章节（与 Legado 详情对齐）
-            String metaLine = buildKindWordLine(selected);
-            if (!metaLine.isBlank() && introY + 10 <= maxY) {
-                Ui.text(g, g.ellipsize(metaLine, innerW), ix, introY, p.accentColor());
-                introY += 11;
-            }
-            if (!selected.lastChapter().isBlank() && introY + 10 <= maxY) {
-                String latest = tr("mcphoneonlinereader.search.latest_prefix", "最新：%s", selected.lastChapter());
-                Ui.text(g, g.ellipsize(latest, innerW), ix, introY, p.textSecondary());
-                introY += 11;
-            }
+                int tx = ix + layout.cw() + 6;
+                int ty = cy + 1;
+                for (String line : layout.titleLines()) {
+                    Ui.bold(g, line, tx, ty, p.textPrimary());
+                    ty += layout.titleLineH();
+                }
+                if (!layout.authorLines().isEmpty()) {
+                    ty += 1;
+                    for (String line : layout.authorLines()) {
+                        Ui.text(g, line, tx, ty, p.accentColor());
+                        ty += 10;
+                    }
+                }
+                if (!layout.sourceLines().isEmpty()) {
+                    ty += 1;
+                    for (String line : layout.sourceLines()) {
+                        Ui.text(g, line, tx, ty, p.textSecondary());
+                        ty += 10;
+                    }
+                }
 
-            int lines = Math.max(0, (maxY - introY) / 10);
-            int ly = introY;
-            for (String line : Ui.wrap(intro(), innerW, Math.min(lines, 12))) {
-                Ui.text(g, line, ix, ly, p.textPrimary());
-                ly += 10;
+                int curY = cy + layout.heroHeight() + 6;
+                if (!layout.metaLines().isEmpty()) {
+                    for (String line : layout.metaLines()) {
+                        if (curY + 10 >= viewTop && curY <= viewBottom) {
+                            Ui.text(g, line, ix, curY, p.accentColor());
+                        }
+                        curY += 10;
+                    }
+                    curY += 3;
+                }
+                if (!layout.latestLines().isEmpty()) {
+                    for (String line : layout.latestLines()) {
+                        if (curY + 10 >= viewTop && curY <= viewBottom) {
+                            Ui.text(g, line, ix, curY, p.textSecondary());
+                        }
+                        curY += 10;
+                    }
+                    curY += 4;
+                }
+                for (String line : layout.introLines()) {
+                    if (curY + 10 >= viewTop && curY <= viewBottom) {
+                        Ui.text(g, line, ix, curY, p.textPrimary());
+                    }
+                    curY += 10;
+                }
+            });
+
+            // 可滚动时绘制轻盈右侧细滚动条 + 底部按钮分隔线
+            if (maxScroll > 0.5f && viewH > 12) {
+                int trackX = ix + innerW - 2;
+                int thumbH = Math.max(14, Math.round(viewH * (viewH / (float) layout.contentHeight())));
+                int travel = Math.max(1, viewH - thumbH);
+                int thumbY = viewTop + Math.round((scrollOff / maxScroll) * travel);
+                g.fillRounded(trackX, viewTop, 2, viewH, 1, AeroPalette.withAlpha(p.textSecondary(), 0x22));
+                g.fillRounded(trackX, thumbY, 2, thumbH, 1, AeroPalette.withAlpha(p.accentColor(), 0xB8));
+                Ui.hline(g, ix, viewBottom + 2, innerW, AeroPalette.withAlpha(p.textSecondary(), 0x28));
             }
             actions.render(g);
         }
@@ -498,16 +603,42 @@ final class DetailPanels {
 
         @Override
         public boolean mouseClicked(double mx, double my, int button) {
-            return selected != null && visible && enabled && actions.mouseClicked(mx, my, button);
+            if (selected == null || !visible || !enabled) return false;
+            if (actions.mouseClicked(mx, my, button)) return true;
+            if (button == BUTTON_LEFT && maxScroll > 0f && mx >= x && mx < x + width && my >= viewTop && my < viewBottom) {
+                draggingScroll = true;
+                return true;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+            if (!draggingScroll || maxScroll <= 0f) return false;
+            float next = Math.max(0f, Math.min(maxScroll, scroll.value() - (float) dy));
+            scroll.snap(next);
+            return true;
         }
 
         @Override
         public boolean mouseReleased(double mx, double my, int button) {
-            return actions.mouseReleased(mx, my, button);
+            boolean wasDrag = draggingScroll;
+            draggingScroll = false;
+            return actions.mouseReleased(mx, my, button) || wasDrag;
+        }
+
+        @Override
+        public boolean mouseScrolled(double mx, double my, double sx, double sy) {
+            if (selected == null || !visible || !enabled || maxScroll <= 0f) return false;
+            if (!contains(mx, my)) return false;
+            float next = Math.max(0f, Math.min(maxScroll, scroll.target() - (float) (sy * 16)));
+            scroll.setTarget(next);
+            return true;
         }
 
         @Override
         public void onInputCancelled() {
+            draggingScroll = false;
             actions.onInputCancelled();
         }
     }

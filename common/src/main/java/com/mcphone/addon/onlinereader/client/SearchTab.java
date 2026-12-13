@@ -474,7 +474,7 @@ final class SearchTab extends TabPage {
                     openOriginPicker(h);
                 });
         content.setSelected(hit);
-        ref[0] = new Overlays.Sheet(content);
+        ref[0] = new Overlays.Sheet(content).pinHeight(true);
         page.showOverlay(ref[0]);
     }
 
@@ -819,6 +819,7 @@ final class SearchTab extends TabPage {
     @Override
     public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
         if (showDiscoveryView()) return false;
+        if (tablet && detail.mouseDragged(mx, my, button, dx, dy)) return true;
         return list.mouseDragged(mx, my, button, dx, dy);
     }
 
@@ -835,8 +836,9 @@ final class SearchTab extends TabPage {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double sx, double sy) {
-        if (showDiscoveryView()) return false;
-        return !hits.isEmpty() && list.mouseScrolled(mx, my, sx, sy);
+        if (showDiscoveryView() || hits.isEmpty()) return false;
+        if (tablet && detail.contains(mx, my) && detail.mouseScrolled(mx, my, sx, sy)) return true;
+        return list.mouseScrolled(mx, my, sx, sy);
     }
 
     @Override

@@ -27,6 +27,7 @@ final class Overlays {
 
         private final ModernWidget content;
         private boolean fill;
+        private boolean pinHeight;
         private final SmoothValue open = new SmoothValue(0f, 15f);
         private final SmoothValue contentScroll = new SmoothValue(0f, 16f);
         private boolean dismissing;
@@ -46,6 +47,12 @@ final class Overlays {
         /** 内容为铺满型列表（目录）时占满最大高度。 */
         Sheet fill(boolean fill) {
             this.fill = fill;
+            return this;
+        }
+
+        /** 抽屉按内容自适应高度，但超出上限时把可视高度交给内容自身滚动（便于固定底部按钮）。 */
+        Sheet pinHeight(boolean pinHeight) {
+            this.pinHeight = pinHeight;
             return this;
         }
 
@@ -75,14 +82,15 @@ final class Overlays {
         }
 
         private float maxContentScroll() {
-            return fill ? 0f : Math.max(0f, contentPref - availContentH());
+            return (fill || pinHeight) ? 0f : Math.max(0f, contentPref - availContentH());
         }
 
         private void layoutContent(int top) {
             int innerW = sheetW - 12;
-            int ch = fill ? availContentH() : Math.max(contentPref, Math.min(contentPref, availContentH()));
+            int avail = availContentH();
+            int ch = fill ? avail : (pinHeight ? Math.min(contentPref, avail) : contentPref);
             int cy = top + HANDLE_H - Math.round(contentScroll.value());
-            content.layout(sheetX + 6, cy, innerW, fill ? ch : contentPref);
+            content.layout(sheetX + 6, cy, innerW, ch);
         }
 
         @Override
