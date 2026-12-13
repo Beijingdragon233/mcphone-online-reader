@@ -47,6 +47,12 @@ final class DetailPanels {
         private final Widgets.Btn deleteFull;
         private final Widgets.Btn deleteIcon;
 
+        private final SmoothValue scroll = new SmoothValue(0f, 16f);
+        private float maxScroll;
+        private boolean draggingScroll;
+        private int viewTop;
+        private int viewBottom;
+
         BookDetail(boolean pane,
                    Consumer<BookStore.CachedBook> onRead,
                    Consumer<BookStore.CachedBook> onSwitchSource,
@@ -79,7 +85,14 @@ final class DetailPanels {
         }
 
         void setSelected(BookStore.CachedBook book) {
+            boolean changed = this.selected == null || book == null
+                    || !this.selected.cacheKey().equals(book.cacheKey());
             this.selected = book;
+            if (changed) {
+                scroll.snap(0f);
+                maxScroll = 0f;
+                draggingScroll = false;
+            }
         }
 
         BookStore.CachedBook selected() {
@@ -150,23 +163,102 @@ final class DetailPanels {
             deleteIcon.setVisible(dIcon);
         }
 
+        private record MeasuredBook(
+                boolean narrow,
+                int cw,
+                int ch,
+                int readIdx,
+                int total,
+                boolean fresh,
+                boolean finished,
+                float frac,
+                int pct,
+                int heroHeight,
+                List<String> titleLines,
+                List<String> authorLines,
+                List<String> sourceLines,
+                List<String> countLines,
+                List<String> chapterLines,
+                int contentHeight
+        ) {}
+
+        private MeasuredBook measureContent(int innerW) {
+            if (selected == null || innerW <= 12) {
+                return new MeasuredBook(false, 24, 32, 0, 1, true, false, 0f, 0, 32,
+                        List.of(), List.of(), List.of(), List.of(), List.of(), 32);
+            }
+            ProgressStore.Spot spot = ProgressStore.get(selected.cacheKey());
+            int total = Math.max(1, selected.chapters().size());
+            int readIdx = Math.max(0, Math.min(spot.chapter(), total - 1));
+            boolean fresh = readIdx == 0 && spot.page() == 0;
+            boolean finished = total > 1 && readIdx >= total - 1;
+            float frac = fresh ? 0f : (readIdx + 1f) / total;
+            int pct = Math.round(frac * 100f);
+            String chapTitle = selected.chapters().isEmpty() ? "" : selected.chapters().get(readIdx).title();
+            if (chapTitle == null || chapTitle.isBlank()) {
+                chapTitle = tr("mcphoneonlinereader.page.chapter", "第 %s 章", readIdx + 1);
+            }
+
+            boolean nw = narrow(innerW);
+            String author = selected.author() == null ? "" : selected.author().strip();
+            String meta = sourceSummary();
+            String chCount = tr("mcphoneonlinereader.page.chapter_count", "目录共 %s 章", total);
+
+            if (nw) {
+                int cw = 24;
+                int ch = BookCoverDrawable.heightFor(cw);
+                List<String> titleLines = Ui.wrap(selected.title(), innerW, 4);
+                List<String> authorLines = author.isBlank() ? List.of() : Ui.wrap(author, innerW, 2);
+                List<String> chapterLines = Ui.wrap(chapTitle, innerW, 10);
+                List<String> sourceLines = meta.isBlank() ? List.of() : Ui.wrap(meta, innerW, 4);
+                List<String> countLines = Ui.wrap(chCount, innerW, 2);
+
+                int h = ch + 5;
+                h += titleLines.size() * 10;
+                if (!authorLines.isEmpty()) h += 2 + authorLines.size() * 10;
+                h += 5 + 4 + 5; // 进度条
+                h += chapterLines.size() * 10 + 3;
+                if (!sourceLines.isEmpty()) h += sourceLines.size() * 10 + 2;
+                if (!countLines.isEmpty()) h += countLines.size() * 10;
+                return new MeasuredBook(true, cw, ch, readIdx, total, fresh, finished, frac, pct, ch,
+                        titleLines, authorLines, sourceLines, countLines, chapterLines, h);
+            }
+
+            int cw = 30;
+            int ch = BookCoverDrawable.heightFor(cw);
+            int tw = Math.max(20, innerW - cw - 7);
+            List<String> titleLines = Ui.wrap(selected.title(), Math.max(12, tw - 1), 4);
+            List<String> authorLines = author.isBlank() ? List.of() : Ui.wrap(author, tw, 2);
+            List<String> sourceLines = meta.isBlank() ? List.of() : Ui.wrap(meta, tw, 3);
+            List<String> countLines = Ui.wrap(chCount, tw, 2);
+
+            int rightH = 1 + titleLines.size() * 11;
+            if (!authorLines.isEmpty()) rightH += 1 + authorLines.size() * 10;
+            if (!sourceLines.isEmpty()) rightH += 1 + sourceLines.size() * 10;
+            if (!countLines.isEmpty()) rightH += 1 + countLines.size() * 10;
+            int heroH = Math.max(ch, rightH);
+
+            List<String> chapterLines = Ui.wrap(chapTitle, innerW, 10);
+            int h = heroH + 7 + 12 + 4 + 6 + chapterLines.size() * 11 + 2;
+            return new MeasuredBook(false, cw, ch, readIdx, total, fresh, finished, frac, pct, heroH,
+                    titleLines, authorLines, sourceLines, countLines, chapterLines, h);
+        }
+
         @Override
         public int preferredHeight(int availableWidth) {
-            int innerW = availableWidth - pad() * 2;
-            boolean nw = narrow(innerW);
+            int innerW = Math.max(20, availableWidth - pad() * 2);
             rebuildActions(innerW);
-            int btnH = actions.preferredHeight(innerW);
-            if (nw) return pad() + 32 + 4 + 20 + 4 + 4 + 3 + 9 + 6 + btnH + pad();
-            return pad() + 40 + 8 + 9 + 3 + 4 + 5 + 22 + 8 + btnH + pad();
+            MeasuredBook m = measureContent(innerW);
+            return pad() + m.contentHeight() + 6 + actions.preferredHeight(innerW) + pad();
         }
 
         @Override
         public void layout(int x, int y, int width, int height) {
             super.layout(x, y, width, height);
-            int innerW = width - pad() * 2;
+            int innerW = Math.max(20, width - pad() * 2);
             rebuildActions(innerW);
             int btnH = actions.preferredHeight(innerW);
-            int by = pane ? y + height - pad() - btnH : y + preferredHeight(width) - pad() - btnH;
+            int by = y + Math.max(0, height - pad() - btnH);
             actions.layout(x + pad(), by, innerW, btnH);
         }
 
@@ -178,99 +270,140 @@ final class DetailPanels {
             if (selected == null) return;
 
             int pad = pad();
-            int innerW = width - pad * 2;
+            int innerW = Math.max(20, width - pad * 2);
+            rebuildActions(innerW);
+            int btnH = actions.preferredHeight(innerW);
+            int by = y + Math.max(0, height - pad - btnH);
+            actions.layout(x + pad, by, innerW, btnH);
+
             int ix = x + pad;
-            boolean nw = narrow(innerW);
+            viewTop = y + pad;
+            viewBottom = Math.max(viewTop, actions.y() - 5);
+            int viewH = Math.max(0, viewBottom - viewTop);
 
-            ProgressStore.Spot spot = ProgressStore.get(selected.cacheKey());
-            int total = Math.max(1, selected.chapters().size());
-            int readIdx = Math.max(0, Math.min(spot.chapter(), total - 1));
-            boolean fresh = readIdx == 0 && spot.page() == 0;
-            boolean finished = total > 1 && readIdx >= total - 1;
-            float frac = fresh ? 0f : (readIdx + 1f) / total;
-            int pct = Math.round(frac * 100f);
-            int fill = finished ? Ui.warm(p) : p.accentColor();
-            String chapTitle = selected.chapters().isEmpty() ? "" : selected.chapters().get(readIdx).title();
-            if (chapTitle == null || chapTitle.isBlank()) {
-                chapTitle = tr("mcphoneonlinereader.page.chapter", "第 %s 章", readIdx + 1);
+            MeasuredBook m = measureContent(innerW);
+            boolean scrollable = m.contentHeight() > viewH && viewH > 8;
+            int contentW = scrollable ? Math.max(18, innerW - 5) : innerW;
+            if (scrollable) {
+                m = measureContent(contentW);
+                scrollable = m.contentHeight() > viewH;
             }
+            maxScroll = scrollable ? Math.max(0f, m.contentHeight() - viewH) : 0f;
+            if (scroll.target() > maxScroll) scroll.setTarget(maxScroll);
+            if (scroll.value() > maxScroll) scroll.snap(maxScroll);
+            float scrollOff = scroll.update(g.deltaSeconds());
 
-            int cy = y + pad;
-            String ref = (selected.detailUrl() != null && !selected.detailUrl().isBlank())
+            final MeasuredBook layout = m;
+            final int drawW = contentW;
+            final int fill = layout.finished() ? Ui.warm(p) : p.accentColor();
+            final String ref = (selected.detailUrl() != null && !selected.detailUrl().isBlank())
                     ? selected.detailUrl()
                     : (selected.source() != null ? selected.source().url() : null);
-            if (nw) {
-                int cw = 24;
-                int ch = BookCoverDrawable.heightFor(cw);
-                BookCoverDrawable.draw(g, ix, cy, cw, ch, selected.title(),
-                        selected.coverUrl(), ref, selected.origins(), -1f, finished, fresh);
-                int tx = ix + cw + 6;
-                String pctText = fresh ? tr("mcphoneonlinereader.shelf.unread_tag", "未读") : pct + "%";
-                Ui.bold(g, pctText, tx, cy + 3, fresh || finished ? Ui.warm(p) : p.accentColor());
-                String ratio = (readIdx + 1) + "/" + total;
-                if (tx + Ui.tw(ratio) <= ix + innerW) {
-                    Ui.text(g, ratio, tx, cy + 14, p.textSecondary());
-                }
-                if (selected.originCount() > 1) {
-                    String oc = tr("mcphoneonlinereader.source.count_tiny", "%s源", selected.originCount());
-                    if (tx + Ui.tw(oc) <= ix + innerW) {
-                        Ui.text(g, oc, tx, cy + 23, p.accentColor());
+
+            g.clipped(ix, viewTop, innerW, viewH, () -> {
+                int cy = viewTop - Math.round(scrollOff);
+                if (layout.narrow()) {
+                    BookCoverDrawable.draw(g, ix, cy, layout.cw(), layout.ch(), selected.title(),
+                            selected.coverUrl(), ref, selected.origins(), -1f, layout.finished(), layout.fresh());
+                    int tx = ix + layout.cw() + 6;
+                    String pctText = layout.fresh() ? tr("mcphoneonlinereader.shelf.unread_tag", "未读") : layout.pct() + "%";
+                    Ui.bold(g, pctText, tx, cy + 3, layout.fresh() || layout.finished() ? Ui.warm(p) : p.accentColor());
+                    String ratio = (layout.readIdx() + 1) + "/" + layout.total();
+                    if (tx + Ui.tw(ratio) <= ix + drawW) {
+                        Ui.text(g, ratio, tx, cy + 14, p.textSecondary());
+                    }
+                    if (selected.originCount() > 1) {
+                        String oc = tr("mcphoneonlinereader.source.count_tiny", "%s源", selected.originCount());
+                        if (tx + Ui.tw(oc) <= ix + drawW) {
+                            Ui.text(g, oc, tx, cy + 23, p.accentColor());
+                        }
+                    }
+                    cy += layout.ch() + 5;
+                    for (String line : layout.titleLines()) {
+                        Ui.bold(g, line, ix, cy, p.textPrimary());
+                        cy += 10;
+                    }
+                    if (!layout.authorLines().isEmpty()) {
+                        cy += 2;
+                        for (String line : layout.authorLines()) {
+                            Ui.text(g, line, ix, cy, p.accentColor());
+                            cy += 10;
+                        }
+                    }
+                    cy += 5;
+                    Ui.progress(g, ix, cy, drawW, 4, layout.frac(), fill, Ui.track(p));
+                    cy += 9;
+                    for (String line : layout.chapterLines()) {
+                        Ui.text(g, line, ix, cy, p.textPrimary());
+                        cy += 10;
+                    }
+                    cy += 3;
+                    if (!layout.sourceLines().isEmpty()) {
+                        for (String line : layout.sourceLines()) {
+                            Ui.text(g, line, ix, cy, p.textSecondary());
+                            cy += 10;
+                        }
+                        cy += 2;
+                    }
+                    for (String line : layout.countLines()) {
+                        Ui.text(g, line, ix, cy, AeroPalette.scaleAlpha(p.accentColor(), 0.9f));
+                        cy += 10;
+                    }
+                } else {
+                    BookCoverDrawable.draw(g, ix, cy, layout.cw(), layout.ch(), selected.title(),
+                            selected.coverUrl(), ref, selected.origins(), -1f, layout.finished(), layout.fresh());
+                    int tx = ix + layout.cw() + 7;
+                    int ty = cy + 1;
+                    for (String line : layout.titleLines()) {
+                        Ui.bold(g, line, tx, ty, p.textPrimary());
+                        ty += 11;
+                    }
+                    if (!layout.authorLines().isEmpty()) {
+                        ty += 1;
+                        for (String line : layout.authorLines()) {
+                            Ui.text(g, line, tx, ty, p.accentColor());
+                            ty += 10;
+                        }
+                    }
+                    if (!layout.sourceLines().isEmpty()) {
+                        ty += 1;
+                        for (String line : layout.sourceLines()) {
+                            Ui.text(g, line, tx, ty, p.textSecondary());
+                            ty += 10;
+                        }
+                    }
+                    if (!layout.countLines().isEmpty()) {
+                        ty += 1;
+                        for (String line : layout.countLines()) {
+                            Ui.text(g, line, tx, ty, p.accentColor());
+                            ty += 10;
+                        }
+                    }
+                    cy += layout.heroHeight() + 7;
+
+                    String left = tr("mcphoneonlinereader.page.chapter_progress", "第 %s/%s 章",
+                            layout.readIdx() + 1, layout.total());
+                    String pctStr = layout.pct() + "%";
+                    Ui.textRight(g, pctStr, ix + drawW, cy, fill);
+                    Ui.text(g, g.ellipsize(left, Math.max(12, drawW - Ui.tw(pctStr) - 4)), ix, cy, p.textSecondary());
+                    cy += 12;
+                    Ui.progress(g, ix, cy, drawW, 4, layout.frac(), fill, Ui.track(p));
+                    cy += 10;
+                    for (String line : layout.chapterLines()) {
+                        Ui.text(g, line, ix, cy, p.textPrimary());
+                        cy += 11;
                     }
                 }
-                cy += ch + 4;
-                List<String> tl = Ui.wrap(selected.title(), innerW, 2);
-                for (String line : tl) {
-                    Ui.text(g, line, ix, cy, p.textPrimary());
-                    cy += 10;
-                }
-                cy += Math.max(0, 2 - tl.size()) * 10 + 4;
-                Ui.progress(g, ix, cy, innerW, 4, frac, fill, Ui.track(p));
-                cy += 4 + 3;
-                int actionsY = actions.y();
-                if (cy + 9 <= actionsY - 2) {
-                    Ui.text(g, g.ellipsize(chapTitle, innerW), ix, cy, p.textSecondary());
-                    cy += 11;
-                }
-                int extraLines = Math.min(2, Math.max(0, (actionsY - 4 - cy) / 10));
-                for (String line : Ui.wrap(sourceSummary(), innerW, extraLines)) {
-                    Ui.text(g, line, ix, cy, AeroPalette.scaleAlpha(p.textSecondary(), 0.8f));
-                    cy += 10;
-                }
-            } else {
-                int cw = 30;
-                int ch = BookCoverDrawable.heightFor(cw);
-                BookCoverDrawable.draw(g, ix, cy, cw, ch, selected.title(),
-                        selected.coverUrl(), ref, selected.origins(), -1f, finished, fresh);
-                int tx = ix + cw + 7;
-                int tw = Math.max(20, ix + innerW - tx);
-                int ty = cy + 1;
-                for (String line : Ui.wrap(selected.title(), tw - 1, 2)) {
-                    Ui.bold(g, line, tx, ty, p.textPrimary());
-                    ty += 11;
-                }
-                String meta = sourceSummary();
-                if (!meta.isBlank()) {
-                    Ui.text(g, g.ellipsize(meta, tw), tx, ty + 1, p.textSecondary());
-                    ty += 11;
-                }
-                String chCount = tr("mcphoneonlinereader.page.chapter_count", "目录共 %s 章", total);
-                Ui.text(g, g.ellipsize(chCount, tw), tx,
-                        Math.min(cy + ch - 9, ty + 1), p.accentColor());
-                cy += ch + 8;
+            });
 
-                String left = tr("mcphoneonlinereader.page.chapter_progress", "第 %s/%s 章", readIdx + 1, total);
-                String pctStr = pct + "%";
-                Ui.textRight(g, pctStr, ix + innerW, cy, fill);
-                Ui.text(g, g.ellipsize(left, Math.max(12, innerW - Ui.tw(pctStr) - 4)), ix, cy, p.textSecondary());
-                cy += 12;
-                Ui.progress(g, ix, cy, innerW, 4, frac, fill, Ui.track(p));
-                cy += 9;
-                int actionsY = actions.y();
-                int lines = Math.max(1, Math.min(2, (actionsY - 6 - cy) / 11));
-                for (String line : Ui.wrap(chapTitle, innerW, lines)) {
-                    Ui.text(g, line, ix, cy, p.textPrimary());
-                    cy += 11;
-                }
+            if (maxScroll > 0.5f && viewH > 12) {
+                int trackX = ix + innerW - 2;
+                int thumbH = Math.max(14, Math.round(viewH * (viewH / (float) layout.contentHeight())));
+                int travel = Math.max(1, viewH - thumbH);
+                int thumbY = viewTop + Math.round((scrollOff / maxScroll) * travel);
+                g.fillRounded(trackX, viewTop, 2, viewH, 1, AeroPalette.withAlpha(p.textSecondary(), 0x22));
+                g.fillRounded(trackX, thumbY, 2, thumbH, 1, AeroPalette.withAlpha(p.accentColor(), 0xB8));
+                Ui.hline(g, ix, viewBottom + 2, innerW, AeroPalette.withAlpha(p.textSecondary(), 0x28));
             }
             actions.render(g);
         }
@@ -288,16 +421,42 @@ final class DetailPanels {
 
         @Override
         public boolean mouseClicked(double mx, double my, int button) {
-            return selected != null && visible && enabled && actions.mouseClicked(mx, my, button);
+            if (selected == null || !visible || !enabled) return false;
+            if (actions.mouseClicked(mx, my, button)) return true;
+            if (button == BUTTON_LEFT && maxScroll > 0f && mx >= x && mx < x + width && my >= viewTop && my < viewBottom) {
+                draggingScroll = true;
+                return true;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+            if (!draggingScroll || maxScroll <= 0f) return false;
+            float next = Math.max(0f, Math.min(maxScroll, scroll.value() - (float) dy));
+            scroll.snap(next);
+            return true;
         }
 
         @Override
         public boolean mouseReleased(double mx, double my, int button) {
-            return actions.mouseReleased(mx, my, button);
+            boolean wasDrag = draggingScroll;
+            draggingScroll = false;
+            return actions.mouseReleased(mx, my, button) || wasDrag;
+        }
+
+        @Override
+        public boolean mouseScrolled(double mx, double my, double sx, double sy) {
+            if (selected == null || !visible || !enabled || maxScroll <= 0f) return false;
+            if (!contains(mx, my)) return false;
+            float next = Math.max(0f, Math.min(maxScroll, scroll.target() - (float) (sy * 16)));
+            scroll.setTarget(next);
+            return true;
         }
 
         @Override
         public void onInputCancelled() {
+            draggingScroll = false;
             actions.onInputCancelled();
         }
     }

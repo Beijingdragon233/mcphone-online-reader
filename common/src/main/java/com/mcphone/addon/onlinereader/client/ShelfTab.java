@@ -190,7 +190,7 @@ final class ShelfTab extends TabPage {
                     page.confirmRemoveCachedBook(b);
                 });
         content.setSelected(book);
-        ref[0] = new Overlays.Sheet(content);
+        ref[0] = new Overlays.Sheet(content).pinHeight(true);
         page.showOverlay(ref[0]);
     }
 
@@ -298,6 +298,7 @@ final class ShelfTab extends TabPage {
 
     @Override
     public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if (tablet && detail.mouseDragged(mx, my, button, dx, dy)) return true;
         return list.mouseDragged(mx, my, button, dx, dy);
     }
 
@@ -313,7 +314,9 @@ final class ShelfTab extends TabPage {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double sx, double sy) {
-        return !shelf.isEmpty() && list.mouseScrolled(mx, my, sx, sy);
+        if (shelf.isEmpty()) return false;
+        if (tablet && detail.contains(mx, my) && detail.mouseScrolled(mx, my, sx, sy)) return true;
+        return list.mouseScrolled(mx, my, sx, sy);
     }
 
     @Override
