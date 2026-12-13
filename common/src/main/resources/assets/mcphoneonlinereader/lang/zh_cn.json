@@ -306,5 +306,7 @@
   "mcphoneonlinereader.reader.find_short": "查找",
   "mcphoneonlinereader.reader.find_hint": "章内查找…",
   "mcphoneonlinereader.reader.two_page_spread": "双页并排 (平板)",
-  "mcphoneonlinereader.reader.two_page_short": "双页并排"
+  "mcphoneonlinereader.reader.two_page_short": "双页并排",
+  "mcphoneonlinereader.sources.mod_badge": "模组",
+  "mcphoneonlinereader.sources.mod_cannot_delete": "模组内置书源不可删除（仅支持停用）"
 }

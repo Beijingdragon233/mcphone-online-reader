@@ -331,7 +331,11 @@ final class SourcesTab extends TabPage {
                         batchMode = false;
                     }
                     page.refreshSourcesUi();
-                    page.showToast(tr("mcphoneonlinereader.sources.batch_deleted_ok", "已删除 %s 个书源", removed));
+                    if (removed > 0) {
+                        page.showToast(tr("mcphoneonlinereader.sources.batch_deleted_ok", "已删除 %s 个书源", removed));
+                    } else {
+                        page.showToast(tr("mcphoneonlinereader.sources.mod_cannot_delete", "模组内置书源不可删除（仅支持停用）"));
+                    }
                 });
         page.showOverlay(dialog);
     }

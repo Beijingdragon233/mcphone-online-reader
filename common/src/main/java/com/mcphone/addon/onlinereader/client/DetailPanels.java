@@ -1070,7 +1070,12 @@ final class DetailPanels {
         }
 
         private void syncButtons(int innerW) {
+            boolean isMod = selected != null && selected.source.isModSource();
             boolean hasLogin = selected != null && selected.source.hasLoginSupport();
+            boolean hasVisit = hasLogin || (selected != null
+                    && (selected.source.url().startsWith("http://") || selected.source.url().startsWith("https://")));
+            boolean canDelete = !isMod;
+
             visitFull.style(hasLogin ? Widgets.Btn.Style.FILLED : Widgets.Btn.Style.TONAL);
             visitIcon.style(hasLogin ? Widgets.Btn.Style.FILLED : Widgets.Btn.Style.TONAL);
             toggleFull.pad(3);
@@ -1079,27 +1084,45 @@ final class DetailPanels {
             visitIcon.pad(3);
             deleteFull.pad(3);
             deleteIcon.pad(3);
+
+            if (!canDelete) {
+                if (!hasVisit) {
+                    boolean fullToggle = toggleFull.prefW() <= innerW;
+                    showOnly(fullToggle, !fullToggle, false, false, false, false);
+                    return;
+                }
+                int g1 = 3;
+                if (toggleFull.prefW() + visitFull.prefW() + g1 <= innerW) {
+                    showOnly(true, false, true, false, false, false);
+                } else if (toggleShort.prefW() + visitFull.prefW() + g1 <= innerW) {
+                    showOnly(false, true, true, false, false, false);
+                } else {
+                    showOnly(false, true, false, true, false, false);
+                }
+                return;
+            }
+
             int g2 = 6;
             if (!pane) {
                 boolean fullToggle = toggleFull.prefW() <= innerW;
-                boolean fullVisit = visitFull.prefW() <= innerW;
+                boolean fullVisit = hasVisit && visitFull.prefW() <= innerW;
                 boolean fullDel = deleteFull.prefW() <= innerW;
                 toggleFull.setVisible(fullToggle);
                 toggleShort.setVisible(!fullToggle);
                 visitFull.setVisible(fullVisit);
-                visitIcon.setVisible(!fullVisit);
+                visitIcon.setVisible(hasVisit && !fullVisit);
                 deleteFull.setVisible(fullDel);
                 deleteIcon.setVisible(!fullDel);
                 return;
             }
             if (toggleFull.prefW() + visitFull.prefW() + deleteFull.prefW() + g2 <= innerW) {
-                showOnly(true, false, true, false, true, false);
+                showOnly(true, false, hasVisit, false, true, false);
             } else if (toggleShort.prefW() + visitFull.prefW() + deleteFull.prefW() + g2 <= innerW) {
-                showOnly(false, true, true, false, true, false);
+                showOnly(false, true, hasVisit, false, true, false);
             } else if (toggleShort.prefW() + visitFull.prefW() + deleteIcon.prefW() + g2 <= innerW) {
-                showOnly(false, true, true, false, false, true);
+                showOnly(false, true, hasVisit, false, false, true);
             } else {
-                showOnly(false, true, false, true, false, true);
+                showOnly(false, true, false, hasVisit, false, true);
             }
         }
 
@@ -1174,6 +1197,15 @@ final class DetailPanels {
             Ui.text(g, status, ix + 11, pillY + 2, selected.enabled ? p.accentColor() : p.textSecondary());
 
             int nextPillX = ix + pillW + 4;
+            if (selected.source.isModSource()) {
+                String modTag = tr("mcphoneonlinereader.sources.mod_badge", "模组");
+                int mw = Ui.tw(modTag) + 10;
+                if (nextPillX + mw <= ix + innerW) {
+                    g.fillRounded(nextPillX, pillY, mw, 12, 6, Ui.tonal(p));
+                    Ui.textCenter(g, modTag, nextPillX + mw / 2, pillY + 2, p.accentColor());
+                    nextPillX += mw + 4;
+                }
+            }
             if (SourceAuthStore.hasSession(selected.source.sourceKey(), selected.source.url())) {
                 String authTag = tr("mcphoneonlinereader.login.status_on", "已登录");
                 int aw = Ui.tw(authTag) + 10;
@@ -1196,9 +1228,12 @@ final class DetailPanels {
 
             int urlY = pillY + 12 + 6;
             int maxY = actions.y() - 5;
+            String infoLine = (selected.source.isModSource() && !selected.source.description().isBlank())
+                    ? selected.source.description()
+                    : selected.source.url();
             int maxUrlLines = fail != null ? 2 : 5;
             int lines = Math.max(0, (maxY - urlY) / 10);
-            for (String line : Ui.wrap(selected.source.url(), innerW, Math.min(lines, maxUrlLines))) {
+            for (String line : Ui.wrap(infoLine, innerW, Math.min(lines, maxUrlLines))) {
                 Ui.text(g, line, ix, urlY, p.textSecondary());
                 urlY += 10;
             }

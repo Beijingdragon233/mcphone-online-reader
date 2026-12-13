@@ -158,6 +158,7 @@ public class OnlineRuleTest {
         cookiesAndRateLimiterTest();
         rhinoRegExpAndRuleTemplateFixes();
         exploreCacheBookmarksAndSpreadTest();
+        modBookSourceApiTest();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -1826,6 +1827,117 @@ public class OnlineRuleTest {
         } finally {
             com.mcphone.addon.onlinereader.data.BookmarkStore.configureStorage(null);
             com.mcphone.addon.onlinereader.data.ReaderPrefs.configureStorage(null);
+            if (tmp != null) BookStore.deleteBook(tmp);
+        }
+    }
+
+    // ============================================================
+    //  26. 第三方模组书源扩展 API（ModBookSource / Registry / 全管线接入）
+    // ============================================================
+
+    static void modBookSourceApiTest() {
+        Path tmp = null;
+        try {
+            tmp = Files.createTempDirectory("mcphone-mod-api-test");
+            Path stateFile = tmp.resolve("mod_sources.json");
+            Path authFile = tmp.resolve("source_auth.json");
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.clearForTest();
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.configureStorage(stateFile);
+            com.mcphone.addon.onlinereader.data.SourceAuthStore.configureStorage(authFile);
+
+            String[] capturedToken = new String[1];
+            com.mcphone.addon.onlinereader.api.ModBookSource demo = new com.mcphone.addon.onlinereader.api.ModBookSource() {
+                @Override public String id() { return "demo_addon:library"; }
+                @Override public String name() { return "示例扩展书库"; }
+                @Override public String group() { return "Mod, 私有书库"; }
+                @Override public String description() { return "用于单元测试的模组书源"; }
+                @Override public boolean supportsExplore() { return true; }
+                @Override public boolean supportsLogin() { return true; }
+                @Override public boolean isLoggedIn() { return capturedToken[0] != null && !capturedToken[0].isBlank(); }
+
+                @Override
+                public List<BookEntry> search(String keyword, int pageIndex) {
+                    if (pageIndex > 0) return List.of();
+                    return List.of(new BookEntry("demo://book/1", keyword + "物语", "模组作者",
+                            "扩展源简介", "https://img.test/m1.jpg", "奇幻", "50万字", "第10章"));
+                }
+
+                @Override
+                public List<ExploreCategory> exploreCategories() {
+                    return List.of(ExploreCategory.header("精选"), ExploreCategory.of("hot", "热榜"));
+                }
+
+                @Override
+                public List<BookEntry> explore(ExploreCategory category, int pageIndex) {
+                    if (!"hot".equals(category.id()) || pageIndex > 0) return List.of();
+                    return List.of(new BookEntry("demo://book/2", "热榜小说", "榜一作者", "榜单简介", ""));
+                }
+
+                @Override
+                public BookDetail fetchDetail(String bookUrl) {
+                    return new BookDetail(bookUrl, "冒险物语", "模组作者", "完整扩展简介", "",
+                            List.of(new ChapterEntry("第一章 启程", "demo://ch/1"),
+                                    new ChapterEntry("第二章 旅途", "demo://ch/2")));
+                }
+
+                @Override
+                public String fetchChapter(String chapterUrl) {
+                    return "  第一段内容  \n\n  第二段内容  ";
+                }
+
+                @Override
+                public void onLoginUpdated(java.util.Map<String, String> loginInfo, java.util.Map<String, String> loginHeaders) {
+                    capturedToken[0] = loginHeaders.getOrDefault("Authorization", "");
+                }
+            };
+
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.register(demo);
+            String key = com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.sourceKeyOf("demo_addon:library");
+            eq(key, "mod://demo_addon:library", "模组书源键采用 mod:// 前缀归一化");
+
+            LegadoSource adapter = com.mcphone.addon.onlinereader.data.OnlineSourceLibrary.byKey(key);
+            check(adapter != null && adapter.isModSource() && adapter.hasExplore() && adapter.hasLoginSupport(),
+                    "OnlineSourceLibrary.byKey 正确返回模组书源适配器");
+
+            // 搜索管线直调
+            List<OnlineSearch.Hit> hits = OnlineSearch.searchOne(adapter, "冒险", 0);
+            eq(hits.size(), 1, "OnlineSearch.searchOne 正确路由至 ModBookSource.search");
+            eq(hits.get(0).title(), "冒险物语", "模组搜索返回书名正确");
+            eq(hits.get(0).sourceKey(), key, "模组搜索命中携带 mod:// sourceKey");
+
+            // 发现书城管线直调
+            var cats = com.mcphone.addon.onlinereader.data.OnlineExplore.parseCategories(adapter);
+            eq(cats.size(), 2, "OnlineExplore.parseCategories 读取模组书源分类");
+            var exHits = com.mcphone.addon.onlinereader.data.OnlineExplore.fetchPage(adapter, cats.get(1), 0);
+            eq(exHits.size(), 1, "OnlineExplore.fetchPage 正确路由至 ModBookSource.explore");
+            eq(exHits.get(0).title(), "热榜小说", "模组发现页返回书籍正确");
+
+            // 详情与正文管线直调
+            Path bookDir = tmp.resolve("books").resolve("b1");
+            OnlineBook.Opened opened = OnlineBook.openDetail(adapter, "demo://book/1", null, "", "", List.of(), bookDir);
+            eq(opened.chapterCount(), 2, "OnlineBook.openDetail 正确拉取模组目录");
+            eq(opened.intro(), "完整扩展简介", "模组详情简介正确保留");
+            String chapterText = OnlineBook.fetchChapter(adapter, opened.chapter(0));
+            eq(chapterText, "第一段内容\n第二段内容", "OnlineBook.fetchChapter 正确拉取并规范化段落");
+
+            // 启用/停用持久化与不可删除保护
+            check(com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.isEnabled(key), "模组书源默认启用");
+            check(com.mcphone.addon.onlinereader.data.OnlineSourceLibrary.setEnabled(key, false), "可通过书源库停用模组书源");
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.configureStorage(stateFile);
+            check(!com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.isEnabled(key), "重启重加载后保持停用状态");
+            check(!com.mcphone.addon.onlinereader.data.OnlineSourceLibrary.remove(key), "模组书源不可被删除");
+
+            // 登录态回调与状态检测
+            com.mcphone.addon.onlinereader.data.SourceAuthStore.putLoginHeader(key, "{\"Authorization\":\"Bearer demo123\"}");
+            eq(capturedToken[0], "Bearer demo123", "SourceAuthStore 变更时自动通知 ModBookSource.onLoginUpdated");
+            check(com.mcphone.addon.onlinereader.data.SourceAuthStore.hasSession(key, adapter.url()),
+                    "ModBookSource.isLoggedIn() 正确反映至登录状态");
+        } catch (Exception e) {
+            check(false, "modBookSourceApiTest 不应抛异常: " + e);
+        } finally {
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.clearForTest();
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.configureStorage(null);
+            com.mcphone.addon.onlinereader.data.SourceAuthStore.configureStorage(null);
             if (tmp != null) BookStore.deleteBook(tmp);
         }
     }

@@ -3,6 +3,7 @@ package com.mcphone.addon.onlinereader.data;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
+import com.mcphone.addon.onlinereader.api.ModBookSourceRegistry;
 import com.mcphone.addon.onlinereader.data.rule.LegadoSource;
 
 import java.io.IOException;
@@ -59,12 +60,21 @@ public final class OnlineSourceLibrary {
         }
     }
 
-    /** 当前全部书源（含未启用的）。便宜，界面每帧问都行 */
+    /** 当前全部书源（含已注册模组书源与磁盘 Legado 书源）。便宜，界面每帧问都行 */
     public static synchronized List<Entry> all() {
-        List<Entry> list = cached;
-        if (list != null) return list;
-        refresh();
-        return cached;
+        List<Entry> disk = cached;
+        if (disk == null) {
+            refresh();
+            disk = cached;
+        }
+        List<LegadoSource> mods = ModBookSourceRegistry.allAdapters();
+        if (mods.isEmpty()) return disk;
+        List<Entry> combined = new ArrayList<>(mods.size() + disk.size());
+        for (LegadoSource mod : mods) {
+            combined.add(new Entry(mod, ModBookSourceRegistry.isEnabled(mod.sourceKey())));
+        }
+        combined.addAll(disk);
+        return List.copyOf(combined);
     }
 
     /** 启用的那些——搜索只问这些 */
@@ -108,7 +118,7 @@ public final class OnlineSourceLibrary {
     }
 
     public static synchronized int revision() {
-        return revision;
+        return revision + ModBookSourceRegistry.revision();
     }
 
     /** 重新读盘。文件不存在＝空库，不算错 */
@@ -146,7 +156,11 @@ public final class OnlineSourceLibrary {
         }
         if (parsed.isEmpty()) return 0;
 
-        List<Entry> merged = new ArrayList<>(all());
+        List<Entry> merged = new ArrayList<>(cached != null ? cached : List.of());
+        if (cached == null) {
+            refresh();
+            merged = new ArrayList<>(cached);
+        }
         Map<String, Integer> index = new LinkedHashMap<>();
         for (int i = 0; i < merged.size(); i++) index.put(merged.get(i).source.sourceKey(), i);
 
@@ -175,9 +189,11 @@ public final class OnlineSourceLibrary {
         return parsed.size();
     }
 
-    /** 删除一本书源（按 sourceKey） */
+    /** 删除一本书源（按 sourceKey；模组内置书源不可从 JSON 删除） */
     public static synchronized boolean remove(String sourceKey) {
-        List<Entry> cur = new ArrayList<>(all());
+        if (ModBookSourceRegistry.isModSourceKey(sourceKey)) return false;
+        if (cached == null) refresh();
+        List<Entry> cur = new ArrayList<>(cached);
         boolean changed = cur.removeIf(e -> e.source.sourceKey().equals(sourceKey));
         if (!changed) return false;
         cached = List.copyOf(cur);
@@ -186,11 +202,16 @@ public final class OnlineSourceLibrary {
         return true;
     }
 
-    /** 批量删除书源（按 sourceKey 集合，一次原子写盘）。返回实际删除条数。 */
+    /** 批量删除书源（按 sourceKey 集合，一次原子写盘，自动跳过模组书源）。返回实际删除条数。 */
     public static synchronized int removeBatch(java.util.Collection<String> sourceKeys) {
         if (sourceKeys == null || sourceKeys.isEmpty()) return 0;
-        java.util.Set<String> targets = new java.util.HashSet<>(sourceKeys);
-        List<Entry> cur = new ArrayList<>(all());
+        if (cached == null) refresh();
+        java.util.Set<String> targets = new java.util.HashSet<>();
+        for (String k : sourceKeys) {
+            if (!ModBookSourceRegistry.isModSourceKey(k)) targets.add(k);
+        }
+        if (targets.isEmpty()) return 0;
+        List<Entry> cur = new ArrayList<>(cached);
         int before = cur.size();
         cur.removeIf(e -> targets.contains(e.source.sourceKey()));
         int removed = before - cur.size();
@@ -201,9 +222,15 @@ public final class OnlineSourceLibrary {
         return removed;
     }
 
-    /** 启用/停用 */
+    /** 启用/停用（同时支持磁盘 Legado 书源与模组书源） */
     public static synchronized boolean setEnabled(String sourceKey, boolean enabled) {
-        for (Entry e : all()) {
+        if (ModBookSourceRegistry.isModSourceKey(sourceKey)) {
+            boolean ok = ModBookSourceRegistry.setEnabled(sourceKey, enabled);
+            if (ok) revision++;
+            return ok;
+        }
+        if (cached == null) refresh();
+        for (Entry e : cached) {
             if (e.source.sourceKey().equals(sourceKey)) {
                 e.enabled = enabled;
                 revision++;
@@ -214,27 +241,41 @@ public final class OnlineSourceLibrary {
         return false;
     }
 
-    /** 批量启用/停用（按 sourceKey 集合，一次原子写盘）。返回实际发生状态变更的条数。 */
+    /** 批量启用/停用（按 sourceKey 集合，一次原子写盘，同时支持模组书源）。返回实际发生状态变更的条数。 */
     public static synchronized int setEnabledBatch(java.util.Collection<String> sourceKeys, boolean enabled) {
         if (sourceKeys == null || sourceKeys.isEmpty()) return 0;
+        if (cached == null) refresh();
         java.util.Set<String> targets = new java.util.HashSet<>(sourceKeys);
         int changed = 0;
-        for (Entry e : all()) {
+        boolean diskChanged = false;
+        for (String k : targets) {
+            if (ModBookSourceRegistry.isModSourceKey(k)) {
+                if (ModBookSourceRegistry.setEnabled(k, enabled)) {
+                    changed++;
+                }
+            }
+        }
+        for (Entry e : cached) {
             if (targets.contains(e.source.sourceKey()) && e.enabled != enabled) {
                 e.enabled = enabled;
                 changed++;
+                diskChanged = true;
             }
         }
         if (changed > 0) {
             revision++;
-            save();
+            if (diskChanged) save();
         }
         return changed;
     }
 
-    /** 按 key 找源，找不到返回 null */
+    /** 按 key 找源（先查模组书源再查磁盘书源），找不到返回 null */
     public static synchronized LegadoSource byKey(String sourceKey) {
-        for (Entry e : all()) if (e.source.sourceKey().equals(sourceKey)) return e.source;
+        if (ModBookSourceRegistry.isModSourceKey(sourceKey)) {
+            return ModBookSourceRegistry.adapterByKey(sourceKey);
+        }
+        if (cached == null) refresh();
+        for (Entry e : cached) if (e.source.sourceKey().equals(sourceKey)) return e.source;
         return null;
     }
 

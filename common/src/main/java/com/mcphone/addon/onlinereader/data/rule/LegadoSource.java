@@ -53,6 +53,10 @@ public final class LegadoSource {
     private final boolean enabledExplore;
     private final String exploreUrl;
     private final String exploreBookUrl;
+    private final boolean modSource;
+    private final String customSourceKey;
+    private final String description;
+    private final boolean modLoginSupport;
     private final RuleSet search;
     private final RuleSet explore;
     private final RuleSet bookInfo;
@@ -65,6 +69,18 @@ public final class LegadoSource {
                          String searchUrl, String searchBookUrl, String bookInfoInit,
                          String concurrentRate, String loginUrl, String loginUi, String loginCheckJs,
                          boolean enabledExplore, String exploreUrl, String exploreBookUrl,
+                         RuleSet search, RuleSet explore, RuleSet bookInfo, RuleSet toc, RuleSet content, String raw) {
+        this(name, url, type, enabled, group, header, jsLib, searchUrl, searchBookUrl, bookInfoInit,
+                concurrentRate, loginUrl, loginUi, loginCheckJs, enabledExplore, exploreUrl, exploreBookUrl,
+                false, "", "", false, search, explore, bookInfo, toc, content, raw);
+    }
+
+    private LegadoSource(String name, String url, int type, boolean enabled,
+                         String group, String header, String jsLib,
+                         String searchUrl, String searchBookUrl, String bookInfoInit,
+                         String concurrentRate, String loginUrl, String loginUi, String loginCheckJs,
+                         boolean enabledExplore, String exploreUrl, String exploreBookUrl,
+                         boolean modSource, String customSourceKey, String description, boolean modLoginSupport,
                          RuleSet search, RuleSet explore, RuleSet bookInfo, RuleSet toc, RuleSet content, String raw) {
         this.name = name; this.url = url; this.type = type; this.enabled = enabled;
         this.group = group == null ? "" : group.trim();
@@ -80,6 +96,10 @@ public final class LegadoSource {
         this.enabledExplore = enabledExplore;
         this.exploreUrl = exploreUrl == null ? "" : exploreUrl.trim();
         this.exploreBookUrl = exploreBookUrl == null ? "" : exploreBookUrl.trim();
+        this.modSource = modSource;
+        this.customSourceKey = customSourceKey == null ? "" : customSourceKey.trim();
+        this.description = description == null ? "" : description.trim();
+        this.modLoginSupport = modLoginSupport;
         this.search = search; this.explore = explore; this.bookInfo = bookInfo;
         this.toc = toc; this.content = content; this.raw = raw;
     }
@@ -101,8 +121,10 @@ public final class LegadoSource {
     public boolean enabledExplore() { return enabledExplore; }
     public String exploreUrl() { return exploreUrl; }
     public String exploreBookUrl() { return exploreBookUrl; }
-    public boolean hasExplore() { return enabledExplore && !exploreUrl.isEmpty() && (type == 0 || type == 3); }
-    public boolean hasLoginSupport() { return !loginUi.isEmpty() || !loginUrl.isEmpty(); }
+    public boolean isModSource() { return modSource; }
+    public String description() { return description; }
+    public boolean hasExplore() { return modSource ? enabledExplore : (enabledExplore && !exploreUrl.isEmpty() && (type == 0 || type == 3)); }
+    public boolean hasLoginSupport() { return modLoginSupport || !loginUi.isEmpty() || !loginUrl.isEmpty(); }
     public boolean hasLoginUrlHttp() { return loginUrl.startsWith("http://") || loginUrl.startsWith("https://"); }
     public RuleSet search() { return search; }
     public RuleSet explore() { return explore; }
@@ -132,9 +154,9 @@ public final class LegadoSource {
         return false;
     }
 
-    /** 稳定标识：bookSourceUrl 归一化后的哈希。改 URL 等于换一本书源，收藏跟着分开——与本地 txt 同规矩 */
+    /** 稳定标识：普通源用 bookSourceUrl 归一化键，模组源用 {@code mod://<id>}。 */
     public String sourceKey() {
-        return normalizeUrl(url);
+        return !customSourceKey.isEmpty() ? customSourceKey : normalizeUrl(url);
     }
 
     /** 一条规则集：取用到的子字段都在这 */
@@ -247,6 +269,7 @@ public final class LegadoSource {
 
     /** 拼进书架第二行的"出自哪个书源"展示串 */
     public String ownerLine() {
+        if (modSource) return name + " · Mod";
         return name + " · " + hostOf(url);
     }
 
@@ -306,6 +329,20 @@ public final class LegadoSource {
         RuleSet empty = new RuleSet("", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
         return new LegadoSource("（原书源已删除）", "https://removed.invalid/" + cacheKey,
                 0, false, "", "", "", "", "", "", "", "", "", "", false, "", "", empty, empty, empty, empty, empty, "{}");
+    }
+
+    /** 为第三方模组注册的 {@code ModBookSource} 构建内部只读适配器。 */
+    public static LegadoSource forModSource(String sourceKey, String name, String url,
+                                            String group, String description,
+                                            boolean supportsExplore, boolean supportsLogin,
+                                            String loginUrl, String loginUi) {
+        RuleSet empty = new RuleSet("", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
+        return new LegadoSource(name, url, 0, true,
+                group, "", "", "", "", "", "",
+                loginUrl, loginUi, "",
+                supportsExplore, "", "",
+                true, sourceKey, description, supportsLogin,
+                empty, empty, empty, empty, empty, "{}");
     }
 
     /** 一组源合并成一个数组 JSON，供"导出全部书源" */

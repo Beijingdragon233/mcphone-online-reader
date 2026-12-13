@@ -32,6 +32,50 @@
 - 书源导入目录：`config/mcphone-online-reader/sources/`（兼容直接读取 `config/mcphone-online-reader/sources.json`）
 - 缓存书籍目录：`config/mcphone-online-reader/books/`
 
+## 第三方模组书源扩展 API（`ModBookSource`）
+
+附属或第三方 Minecraft 模组（Fabric / NeoForge 通用）可以直接通过 Java 接口向在线阅读器注册自定义书源，无需编写 Legado JSON/JS 规则，即可自动接入**聚合搜索、发现书城、书架缓存、离线批量下载、检查更新、换源、书签与登录表单**。
+
+### 方式一：代码显式注册
+
+```java
+import com.mcphone.addon.onlinereader.api.ModBookSource;
+import com.mcphone.addon.onlinereader.api.ModBookSourceRegistry;
+
+ModBookSourceRegistry.register(new ModBookSource() {
+    @Override public String id() { return "myaddon:my_library"; }
+    @Override public String name() { return "我的扩展书库"; }
+
+    @Override
+    public List<BookEntry> search(String keyword, int pageIndex) throws IOException {
+        // 后台线程调用，返回搜索结果列表
+        return List.of();
+    }
+
+    @Override
+    public BookDetail fetchDetail(String bookUrl) throws IOException {
+        // 返回书籍元数据与章节目录
+        return new BookDetail(bookUrl, "书名", "作者", "简介", "", List.of());
+    }
+
+    @Override
+    public String fetchChapter(String chapterUrl) throws IOException {
+        // 返回纯文本正文（段落间用 \n 分隔）
+        return "";
+    }
+});
+```
+
+### 方式二：Java SPI 自动发现
+
+在附属模组的资源目录中新增文件：
+`src/main/resources/META-INF/services/com.mcphone.addon.onlinereader.api.ModBookSource`
+
+内容写入实现类的全限定名（需提供无参构造函数），在线阅读器首次加载书源库时会自动发现并注册。
+
+- 可选覆写 `supportsExplore()` / `exploreCategories()` / `explore(...)` 接入 **「发现」书城**；
+- 可选覆写 `supportsLogin()` / `loginUrl()` / `loginUiJson()` / `onLoginUpdated(...)` 接入内置登录页与配置表单。
+
 ## 本地构建与自测
 
 构建需要 JDK 25，并将对应目标版本的 `mcphone-*.jar` 与 `mcphone-modern-ui-*.jar` 放到 `platforms/<target>/libs/`（或在本地发布 `mcphone-modern-ui` 至 `mavenLocal`）：

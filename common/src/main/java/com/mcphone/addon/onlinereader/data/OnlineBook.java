@@ -5,6 +5,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
+import com.mcphone.addon.onlinereader.api.ModBookSource;
+import com.mcphone.addon.onlinereader.api.ModBookSourceRegistry;
 import com.mcphone.addon.onlinereader.data.rule.LegadoJsRuntime;
 import com.mcphone.addon.onlinereader.data.rule.LegadoSource;
 import com.mcphone.addon.onlinereader.data.rule.OnlineUrl;
@@ -144,6 +146,9 @@ public final class OnlineBook {
     public static Opened openDetail(LegadoSource src, String detailUrl, String tocUrlOverride,
                                     String fallbackCoverUrl, String fallbackAuthor,
                                     List<BookOrigin> extraOrigins, Path existingBookDir) throws IOException {
+        if (src != null && src.isModSource()) {
+            return openModDetail(src, detailUrl, fallbackCoverUrl, fallbackAuthor, extraOrigins, existingBookDir);
+        }
         boolean explicitToc = tocUrlOverride != null && !tocUrlOverride.isBlank();
         String url = sanitizeRequestUrl(explicitToc ? tocUrlOverride : detailUrl);
         OnlineHttpClient.Response resp;
@@ -234,6 +239,74 @@ public final class OnlineBook {
         return new Opened(src, canonicalDetailUrl, resolvedTitle, chapters, coverUrl, resolvedAuthor, resolvedIntro, mergedOrigins, bookDir);
     }
 
+    private static Opened openModDetail(LegadoSource src, String detailUrl,
+                                        String fallbackCoverUrl, String fallbackAuthor,
+                                        List<BookOrigin> extraOrigins, Path existingBookDir) throws IOException {
+        ModBookSource mod = ModBookSourceRegistry.getByKey(src.sourceKey());
+        if (mod == null) {
+            throw new IOException("模组书源未注册或已卸载: " + src.name());
+        }
+        ModBookSource.BookDetail detail;
+        try {
+            detail = mod.fetchDetail(detailUrl);
+        } catch (IOException e) {
+            SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.DETAIL, e);
+            throw e;
+        } catch (Throwable t) {
+            IOException ioe = new IOException("模组书源拉取详情异常: " + t.getMessage(), t);
+            SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.DETAIL, ioe);
+            throw ioe;
+        }
+        if (detail == null) {
+            IOException empty = new IOException("模组书源返回空详情");
+            SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.DETAIL, empty);
+            throw empty;
+        }
+
+        List<Chapter> chapters = new ArrayList<>();
+        for (ModBookSource.ChapterEntry ce : detail.chapters()) {
+            if (ce == null || ce.chapterUrl().isBlank()) continue;
+            String cname = ce.title().isBlank() ? ("第 " + (chapters.size() + 1) + " 章") : ce.title();
+            chapters.add(new Chapter(cname, ce.chapterUrl()));
+            if (chapters.size() >= 10_000) break;
+        }
+
+        String canonicalUrl = !detail.bookUrl().isBlank() ? detail.bookUrl() : (detailUrl == null ? "" : detailUrl.trim());
+        Path bookDir = existingBookDir != null ? existingBookDir : dirOf(src.sourceKey(), canonicalUrl);
+        BookStore.BookMeta existingMeta = BookStore.loadMeta(bookDir);
+
+        String resolvedTitle = !detail.title().isBlank()
+                ? BookIdentity.cleanDisplayTitle(detail.title())
+                : (!existingMeta.title().isBlank() ? existingMeta.title() : src.name());
+        String resolvedAuthor = !detail.author().isBlank()
+                ? BookIdentity.cleanDisplayAuthor(detail.author())
+                : (!fallbackAuthor.isBlank() ? BookIdentity.cleanDisplayAuthor(fallbackAuthor) : existingMeta.author());
+        String coverUrl = !detail.coverUrl().isBlank()
+                ? detail.coverUrl()
+                : (!fallbackCoverUrl.isBlank() ? fallbackCoverUrl : existingMeta.coverUrl());
+        String cleanedIntro = cleanIntroText(detail.intro());
+        String resolvedIntro = !cleanedIntro.isBlank() ? cleanedIntro : existingMeta.intro();
+        if (!cleanedIntro.isBlank() && Files.isDirectory(bookDir)) {
+            BookStore.updateIntro(bookDir, cleanedIntro);
+        }
+        if (!coverUrl.isBlank() && Files.isDirectory(bookDir)) {
+            BookStore.updateCoverUrl(bookDir, coverUrl);
+        }
+
+        BookOrigin currentOrigin = new BookOrigin(src.sourceKey(), src.name(), canonicalUrl, coverUrl);
+        List<BookOrigin> mergedOrigins = BookOrigin.mergeDistinct(
+                List.of(currentOrigin),
+                BookOrigin.mergeDistinct(extraOrigins, existingMeta.origins()));
+
+        if (chapters.isEmpty()) {
+            SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.DETAIL,
+                    SourceDiagnostics.Category.EMPTY_RESULT, 0, "模组书源未返回目录", canonicalUrl);
+        } else {
+            SourceDiagnostics.recordSuccess(src.sourceKey());
+        }
+        return new Opened(src, canonicalUrl, resolvedTitle, chapters, coverUrl, resolvedAuthor, resolvedIntro, mergedOrigins, bookDir);
+    }
+
     /**
      * 为已缓存但尚无简介的旧书按需在线拉取详情页简介并持久化至 {@code meta.json}（后台线程专用）。
      */
@@ -243,6 +316,23 @@ public final class OnlineBook {
         LegadoSource src = cached.source();
         String url = cached.detailUrl();
         if (src == null || url == null || url.isBlank()) return "";
+        if (src.isModSource()) {
+            ModBookSource mod = ModBookSourceRegistry.getByKey(src.sourceKey());
+            if (mod == null) return "";
+            try {
+                String intro = cleanIntroText(mod.fetchIntro(url));
+                if (intro.isBlank()) {
+                    ModBookSource.BookDetail detail = mod.fetchDetail(url);
+                    if (detail != null) intro = cleanIntroText(detail.intro());
+                }
+                if (!intro.isBlank() && cached.dir() != null && Files.isDirectory(cached.dir())) {
+                    BookStore.updateIntro(cached.dir(), intro);
+                }
+                return intro;
+            } catch (Throwable ignored) {
+                return "";
+            }
+        }
         try {
             String safeUrl = sanitizeRequestUrl(url);
             OnlineHttpClient.Response resp = fetchWithSource(src, safeUrl);
@@ -703,6 +793,27 @@ public final class OnlineBook {
      * 抓一章正文，返回净化后的纯文本（已按段落换行）。
      */
     public static String fetchChapter(LegadoSource src, Chapter chapter) throws IOException {
+        if (src != null && src.isModSource()) {
+            ModBookSource mod = ModBookSourceRegistry.getByKey(src.sourceKey());
+            if (mod == null) {
+                throw new IOException("模组书源未注册或已卸载: " + src.name());
+            }
+            try {
+                String raw = mod.fetchChapter(chapter.url());
+                if (raw == null || raw.isBlank()) throw new IOException("模组书源返回空正文");
+                if (raw.length() > MAX_CHAPTER_BYTES) throw new IOException("单章内容超过上限");
+                String normalized = normalizeParagraphs(raw);
+                SourceDiagnostics.recordSuccess(src.sourceKey());
+                return normalized;
+            } catch (IOException e) {
+                SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.CHAPTER, e);
+                throw e;
+            } catch (Throwable t) {
+                IOException ioe = new IOException("模组书源拉取正文异常: " + t.getMessage(), t);
+                SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.CHAPTER, ioe);
+                throw ioe;
+            }
+        }
         StringBuilder text = new StringBuilder();
         String url = sanitizeRequestUrl(chapter.url());
         int pages = 0;

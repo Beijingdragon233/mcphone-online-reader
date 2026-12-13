@@ -6,6 +6,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
+import com.mcphone.addon.onlinereader.api.ModBookSource;
+import com.mcphone.addon.onlinereader.api.ModBookSourceRegistry;
 import com.mcphone.addon.onlinereader.data.rule.LegadoJsRuntime;
 
 import java.nio.charset.StandardCharsets;
@@ -120,6 +122,7 @@ public final class SourceAuthStore {
         AuthRecord cur = get(k);
         AuthRecord next = new AuthRecord(loginInfo, cur.loginHeader(), cur.variable());
         updateLocked(k, next);
+        notifyModSourceAuthChanged(k);
     }
 
     public static synchronized String getLoginHeader(String sourceKey) {
@@ -136,6 +139,7 @@ public final class SourceAuthStore {
         AuthRecord cur = get(k);
         AuthRecord next = new AuthRecord(cur.loginInfo(), loginHeader, cur.variable());
         updateLocked(k, next);
+        notifyModSourceAuthChanged(k);
     }
 
     public static synchronized String getVariable(String sourceKey) {
@@ -156,16 +160,32 @@ public final class SourceAuthStore {
         AuthRecord cur = get(k);
         AuthRecord next = new AuthRecord("", "", cur.variable());
         updateLocked(k, next);
+        notifyModSourceAuthChanged(k);
     }
 
-    /** 判断某书源当前是否已存在有效登录态（已同步 Cookie、或已保存 loginHeader / 非空 loginInfo）。 */
+    /** 判断某书源当前是否已存在有效登录态（模组源状态、已同步 Cookie、或已保存 loginHeader）。 */
     public static boolean hasSession(String sourceKey, String sourceUrl) {
+        if (ModBookSourceRegistry.isModSourceKey(sourceKey)) {
+            ModBookSource mod = ModBookSourceRegistry.getByKey(sourceKey);
+            if (mod != null && mod.isLoggedIn()) return true;
+        }
         if (sourceUrl != null && !sourceUrl.isBlank()) {
             String ck = OnlineHttpClient.getCookie(sourceUrl);
             if (ck != null && !ck.isBlank()) return true;
         }
         AuthRecord rec = get(sourceKey);
         return !rec.loginHeader().isBlank();
+    }
+
+    private static void notifyModSourceAuthChanged(String sourceKey) {
+        if (!ModBookSourceRegistry.isModSourceKey(sourceKey)) return;
+        ModBookSource mod = ModBookSourceRegistry.getByKey(sourceKey);
+        if (mod == null) return;
+        try {
+            mod.onLoginUpdated(getLoginInfoMap(sourceKey), getLoginHeaderMap(sourceKey));
+        } catch (Throwable t) {
+            OnlineReaderAddon.warn("通知模组书源登录变更失败 {}: {}", sourceKey, t.toString());
+        }
     }
 
     /** 供 LegadoJsRuntime 使用的持久化 VariableStore 适配器。 */

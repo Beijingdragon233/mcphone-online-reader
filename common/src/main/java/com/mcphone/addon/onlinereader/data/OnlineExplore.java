@@ -4,6 +4,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mcphone.addon.onlinereader.api.ModBookSource;
+import com.mcphone.addon.onlinereader.api.ModBookSourceRegistry;
 import com.mcphone.addon.onlinereader.data.rule.LegadoJsRuntime;
 import com.mcphone.addon.onlinereader.data.rule.LegadoSource;
 
@@ -46,9 +48,27 @@ public final class OnlineExplore {
         return out;
     }
 
-    /** 解析指定书源的发现分类列表（必要时在 JS 沙箱中执行 {@code @js:} / {@code <js>}）。 */
+    /** 解析指定书源的发现分类列表（支持模组书源与 Legado 文本/JSON/JS 规则）。 */
     public static List<Category> parseCategories(LegadoSource src) {
-        if (src == null || src.exploreUrl().isBlank()) return List.of();
+        if (src == null) return List.of();
+        if (src.isModSource()) {
+            ModBookSource mod = ModBookSourceRegistry.getByKey(src.sourceKey());
+            if (mod == null || !mod.supportsExplore()) return List.of();
+            try {
+                List<ModBookSource.ExploreCategory> modCats = mod.exploreCategories();
+                if (modCats == null || modCats.isEmpty()) return List.of();
+                List<Category> out = new ArrayList<>(modCats.size());
+                for (ModBookSource.ExploreCategory c : modCats) {
+                    if (c == null || c.title().isBlank()) continue;
+                    out.add(new Category(c.title(), c.id(), c.header()));
+                    if (out.size() >= MAX_CATEGORIES) break;
+                }
+                return out;
+            } catch (Exception ignored) {
+                return List.of();
+            }
+        }
+        if (src.exploreUrl().isBlank()) return List.of();
         String raw = src.exploreUrl().trim();
 
         if (raw.contains("@js:") || raw.contains("<js>")) {
@@ -146,10 +166,16 @@ public final class OnlineExplore {
         return pick(src.exploreBookUrl(), src.searchBookUrl());
     }
 
-    /** 按指定分类与页码（0 基）拉取发现书单（后台线程专用）。 */
+    /** 按指定分类与页码（0 基）拉取发现书单（后台线程专用；同时支持模组书源与 Legado 书源）。 */
     public static List<OnlineSearch.Hit> fetchPage(LegadoSource src, Category cat, int pageIndex) throws Exception {
         if (src == null || cat == null || cat.header() || cat.url().isBlank()) {
             return List.of();
+        }
+        if (src.isModSource()) {
+            ModBookSource mod = ModBookSourceRegistry.getByKey(src.sourceKey());
+            if (mod == null || !mod.supportsExplore()) return List.of();
+            ModBookSource.ExploreCategory modCat = new ModBookSource.ExploreCategory(cat.url(), cat.title(), cat.header());
+            return OnlineSearch.fromModEntries(src, mod.explore(modCat, Math.max(0, pageIndex)));
         }
         return OnlineSearch.fetchBookList(
                 src,

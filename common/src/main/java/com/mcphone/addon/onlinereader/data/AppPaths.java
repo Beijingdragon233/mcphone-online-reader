@@ -66,5 +66,9 @@ public final class AppPaths {
     public static Path bookmarksFile() {
         return ROOT.resolve("bookmarks.json");
     }
+
+    public static Path modSourcesStateFile() {
+        return ROOT.resolve("mod_sources.json");
+    }
 }
 

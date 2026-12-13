@@ -344,9 +344,9 @@ public final class BookStore {
                 existing.author(), existing.activeSourceKey(), existing.origins(), cleaned);
     }
 
-    /** 将当前激活书源的原始 JSON 快照写入 {@code source.json}，换源或书源被删后仍可恢复。 */
+    /** 将当前激活书源的原始 JSON 快照写入 {@code source.json}，换源或书源被删后仍可恢复（模组源无需落盘快照）。 */
     public static void saveSource(Path dir, LegadoSource source) {
-        if (dir == null || source == null || isPlaceholder(source)) return;
+        if (dir == null || source == null || isPlaceholder(source) || source.isModSource()) return;
         try {
             AtomicWrite.replace(dir.resolve("source.json"), writer -> writer.write(source.toJson()));
         } catch (Exception error) {

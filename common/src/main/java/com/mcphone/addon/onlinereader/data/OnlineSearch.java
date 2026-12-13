@@ -5,6 +5,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
+import com.mcphone.addon.onlinereader.api.ModBookSource;
+import com.mcphone.addon.onlinereader.api.ModBookSourceRegistry;
 import com.mcphone.addon.onlinereader.data.rule.LegadoJsRuntime;
 import com.mcphone.addon.onlinereader.data.rule.LegadoSource;
 import com.mcphone.addon.onlinereader.data.rule.OnlineUrl;
@@ -253,10 +255,34 @@ public final class OnlineSearch {
         };
     }
 
-    /** 单源搜索：解析 JS/模板 URL → 合并请求头 → 抓取 → 解析 HTML/JSON/JS 结果。 */
+    /** 单源搜索：解析 JS/模板 URL → 合并请求头 → 抓取 → 解析 HTML/JSON/JS 结果（亦支持模组书源直调）。 */
     public static List<Hit> searchOne(LegadoSource src, String keyword, int page) throws Exception {
+        if (src != null && src.isModSource()) {
+            return searchModSource(src, keyword, page);
+        }
         String template = src.searchUrl().isEmpty() ? src.url() + "/search.html?keyword={{key}}" : src.searchUrl().trim();
         return fetchBookList(src, template, src.search(), src.searchBookUrl(), keyword, page, SEARCH_TIMEOUT_MS);
+    }
+
+    private static List<Hit> searchModSource(LegadoSource src, String keyword, int page) throws Exception {
+        ModBookSource mod = ModBookSourceRegistry.getByKey(src.sourceKey());
+        if (mod == null) {
+            throw new java.io.IOException("模组书源未注册: " + src.name());
+        }
+        List<ModBookSource.BookEntry> entries = mod.search(keyword == null ? "" : keyword, Math.max(0, page));
+        return fromModEntries(src, entries);
+    }
+
+    /** 将模组书源返回的 {@link ModBookSource.BookEntry} 转为阅读器统一 {@link Hit}。 */
+    public static List<Hit> fromModEntries(LegadoSource src, List<ModBookSource.BookEntry> entries) {
+        if (src == null || entries == null || entries.isEmpty()) return List.of();
+        List<Hit> out = new ArrayList<>(entries.size());
+        for (ModBookSource.BookEntry e : entries) {
+            if (e == null || e.title().isBlank() || e.bookUrl().isBlank()) continue;
+            out.add(new Hit(src.sourceKey(), src.name(), e.title(), e.author(), e.intro(),
+                    e.bookUrl(), e.coverUrl(), e.kind(), e.wordCount(), e.lastChapter()));
+        }
+        return out;
     }
 
     /**

@@ -306,5 +306,7 @@
   "mcphoneonlinereader.reader.find_short": "Find",
   "mcphoneonlinereader.reader.find_hint": "Find in chapter...",
   "mcphoneonlinereader.reader.two_page_spread": "Two-Page Spread (Tablet)",
-  "mcphoneonlinereader.reader.two_page_short": "Two-Page"
+  "mcphoneonlinereader.reader.two_page_short": "Two-Page",
+  "mcphoneonlinereader.sources.mod_badge": "Mod",
+  "mcphoneonlinereader.sources.mod_cannot_delete": "Mod-provided sources cannot be deleted (disable instead)"
 }
