@@ -62,5 +62,9 @@ public final class AppPaths {
     public static Path sourceAuthFile() {
         return ROOT.resolve("source_auth.json");
     }
+
+    public static Path bookmarksFile() {
+        return ROOT.resolve("bookmarks.json");
+    }
 }
 

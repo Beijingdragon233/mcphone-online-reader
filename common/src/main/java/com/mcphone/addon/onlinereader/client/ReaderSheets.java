@@ -1,5 +1,6 @@
 package com.mcphone.addon.onlinereader.client;
 
+import com.mcphone.addon.onlinereader.data.BookmarkStore;
 import com.mcphone.addon.onlinereader.data.OnlineBook;
 import com.mcphone.addon.onlinereader.data.ReaderPrefs;
 import com.mcphone.modernui.api.component.AeroTextField;
@@ -10,6 +11,7 @@ import com.mcphone.modernui.api.widget.AbstractModernWidget;
 import com.mcphone.modernui.api.widget.ModernWidget;
 
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
@@ -51,6 +53,7 @@ final class ReaderSheets {
 
         private int swatchY;
         private int indentRowY;
+        private int spreadRowY;
 
         TypographyContent(Runnable onTypographyChanged, Consumer<String> onThemeToast) {
             this.onTypographyChanged = onTypographyChanged;
@@ -89,7 +92,7 @@ final class ReaderSheets {
 
         @Override
         public int preferredHeight(int availableWidth) {
-            return 11 + 10 + SWATCH_H + 4 + 10 + Widgets.SegPicker.H + 4 + 10 + Widgets.SegPicker.H + 4 + 14;
+            return 11 + 10 + SWATCH_H + 4 + 10 + Widgets.SegPicker.H + 4 + 10 + Widgets.SegPicker.H + 4 + 14 + 15;
         }
 
         @Override
@@ -115,6 +118,7 @@ final class ReaderSheets {
             activeMargin.layout(x, cy + 10, width, Widgets.SegPicker.H);
             cy += 10 + Widgets.SegPicker.H + 4;
             indentRowY = cy;
+            spreadRowY = cy + 15;
         }
 
         @Override
@@ -186,6 +190,16 @@ final class ReaderSheets {
                     : tr("mcphoneonlinereader.reader.indent_short", "段首缩进");
             Ui.text(g, indentLabel, x, indentRowY + 2, p.textPrimary());
             Ui.miniSwitch(g, x + width - 20, indentRowY + 2, ReaderPrefs.isFirstLineIndent(), p);
+
+            // 平板双页并排开关行
+            boolean spreadHov = g.hovered(x, spreadRowY, width, 14);
+            if (spreadHov) g.fillRounded(x - 2, spreadRowY, width + 4, 14, 5, Ui.hover(p));
+            String fullSpread = tr("mcphoneonlinereader.reader.two_page_spread", "双页并排 (平板)");
+            String spreadLabel = (Ui.tw(fullSpread) + 24 <= width)
+                    ? fullSpread
+                    : tr("mcphoneonlinereader.reader.two_page_short", "双页并排");
+            Ui.text(g, spreadLabel, x, spreadRowY + 2, p.textPrimary());
+            Ui.miniSwitch(g, x + width - 20, spreadRowY + 2, ReaderPrefs.isTwoPageSpread(), p);
         }
 
         @Override
@@ -202,8 +216,13 @@ final class ReaderSheets {
             }
             if (activeSpacing.contains(mx, my) && activeSpacing.mouseClicked(mx, my, button)) return true;
             if (activeMargin.contains(mx, my) && activeMargin.mouseClicked(mx, my, button)) return true;
-            if (my >= indentRowY && my < indentRowY + 16) {
+            if (my >= indentRowY && my < indentRowY + 15) {
                 ReaderPrefs.setFirstLineIndent(!ReaderPrefs.isFirstLineIndent());
+                if (onTypographyChanged != null) onTypographyChanged.run();
+                return true;
+            }
+            if (my >= spreadRowY && my < spreadRowY + 15) {
+                ReaderPrefs.setTwoPageSpread(!ReaderPrefs.isTwoPageSpread());
                 if (onTypographyChanged != null) onTypographyChanged.run();
                 return true;
             }
@@ -212,23 +231,138 @@ final class ReaderSheets {
     }
 
     // ================================================================
-    //  手机端：底部抽屉可搜索目录
+    //  通用书签列表（供手机抽屉与平板侧栏复用）
+    // ================================================================
+
+    static final class BookmarkListWidget extends VList {
+        private static final int ROW_H = 28;
+        private String bookKey;
+        private List<BookmarkStore.Bookmark> items = List.of();
+        private final BiConsumer<Integer, Integer> onJump;
+        private final Runnable onMutated;
+
+        BookmarkListWidget(String bookKey, BiConsumer<Integer, Integer> onJump, Runnable onMutated) {
+            this.bookKey = bookKey == null ? "" : bookKey;
+            this.onJump = onJump;
+            this.onMutated = onMutated;
+            reload();
+        }
+
+        void setBookKey(String bookKey) {
+            this.bookKey = bookKey == null ? "" : bookKey;
+            reload();
+        }
+
+        void reload() {
+            this.items = BookmarkStore.list(bookKey);
+            clampAfterDataChange();
+        }
+
+        int count() {
+            return items.size();
+        }
+
+        @Override protected int rowHeight() { return ROW_H; }
+        @Override protected int rowCount() { return items.size(); }
+
+        @Override
+        protected void drawEmpty(AeroGraphics g) {
+            AeroPalette p = g.palette();
+            String msg = tr("mcphoneonlinereader.bookmark.empty", "暂无书签");
+            String hint = tr("mcphoneonlinereader.bookmark.empty_hint", "按 B 或在阅读菜单点击「书签」收藏");
+            Ui.textCenter(g, Ui.fit(g, msg, Math.max(20, width - 8)), x + width / 2, y + Math.max(12, height / 2 - 10), p.textSecondary());
+            Ui.textCenter(g, Ui.fit(g, hint, Math.max(20, width - 8)), x + width / 2, y + Math.max(24, height / 2 + 2),
+                    AeroPalette.scaleAlpha(p.textSecondary(), 0.72f));
+        }
+
+        @Override
+        protected void drawRow(AeroGraphics g, int index, int rx, int ry, int rw, boolean hov) {
+            AeroPalette p = g.palette();
+            BookmarkStore.Bookmark bm = items.get(index);
+            if (hov) g.fillRounded(rx, ry + 1, rw, ROW_H - 2, 5, Ui.hover(p));
+
+            int delSize = 12;
+            int delX = rx + rw - delSize - 2;
+            int delY = ry + (ROW_H - delSize) / 2;
+            boolean delHov = g.hovered(delX, delY, delSize, delSize);
+            if (delHov) g.fillRounded(delX, delY, delSize, delSize, 4, Ui.dangerBg(p));
+            Glyph.CLOSE.draw(g, delX + 2, delY + 2, 8, delHov ? Ui.danger(p) : AeroPalette.scaleAlpha(p.textSecondary(), 0.72f));
+
+            int textW = Math.max(16, delX - rx - 6);
+            String title = bm.chapterTitle().isBlank()
+                    ? tr("mcphoneonlinereader.page.chapter", "第 %s 章", bm.chapterIndex() + 1)
+                    : bm.chapterTitle();
+            String pageTag = "P." + (bm.pageIndex() + 1);
+            int tagW = Ui.tw(pageTag) + 4;
+            int titleW = Math.max(10, textW - tagW - 2);
+            Ui.text(g, Ui.fit(g, title, titleW), rx + 4, ry + 4, p.textPrimary());
+            Ui.text(g, pageTag, rx + 4 + Math.min(titleW, Ui.tw(title)) + 3, ry + 4, p.accentColor());
+
+            String excerpt = bm.excerpt().isBlank()
+                    ? tr("mcphoneonlinereader.bookmark.page_pos", "第 %s 章 · 第 %s 页", bm.chapterIndex() + 1, bm.pageIndex() + 1)
+                    : bm.excerpt();
+            Ui.text(g, Ui.fit(g, excerpt, textW), rx + 4, ry + 15,
+                    AeroPalette.scaleAlpha(p.textSecondary(), 0.82f));
+            if (!hov) {
+                Ui.hline(g, rx + 4, ry + ROW_H - 1, Math.max(0, rw - 8), AeroPalette.scaleAlpha(Ui.hair(p), 0.45f));
+            }
+        }
+
+        @Override
+        protected void rowClicked(int index, double mx, double my, int rx, int ry, int rw, int button) {
+            if (index < 0 || index >= items.size()) return;
+            BookmarkStore.Bookmark bm = items.get(index);
+            int delSize = 12;
+            int delX = rx + rw - delSize - 2;
+            if (mx >= delX - 2 && mx <= rx + rw) {
+                BookmarkStore.remove(bookKey, bm.id());
+                reload();
+                if (onMutated != null) onMutated.run();
+                return;
+            }
+            if (onJump != null) {
+                onJump.accept(bm.chapterIndex(), bm.pageIndex());
+            }
+        }
+    }
+
+    // ================================================================
+    //  手机端：底部抽屉可搜索目录 + 书签双页签
     // ================================================================
 
     static final class TocSheetContent extends AbstractModernWidget {
 
         private final int totalChapters;
+        private int mode; // 0=目录, 1=书签
+        private final Widgets.TextTabs modeTabs;
         private final AeroTextField searchBox;
         private final Widgets.BtnRow jumpRow = new Widgets.BtnRow().gap(3);
         final TocListWidget tocList;
+        final BookmarkListWidget bookmarkList;
 
-        TocSheetContent(List<OnlineBook.Chapter> chapters, int currentChapter, IntConsumer onSelect) {
+        TocSheetContent(String bookKey, List<OnlineBook.Chapter> chapters, int currentChapter,
+                        IntConsumer onSelect, BiConsumer<Integer, Integer> onSelectBookmark) {
             this.totalChapters = chapters == null ? 0 : chapters.size();
             this.tocList = new TocListWidget(chapters, currentChapter, onSelect);
+            this.bookmarkList = new BookmarkListWidget(bookKey, onSelectBookmark, null);
             this.searchBox = new AeroTextField(tr("mcphoneonlinereader.toc.search_hint", "搜索章节名或序号…"))
                     .maxLength(36)
                     .clearable(true)
                     .onChanged(tocList::setFilter);
+            this.modeTabs = new Widgets.TextTabs(() -> mode, i -> {
+                mode = i;
+                if (mode == 1) {
+                    searchBox.onFocusChanged(false);
+                    bookmarkList.reload();
+                }
+            })
+                    .add(() -> tr("mcphoneonlinereader.page.toc", "目录") + " " + totalChapters)
+                    .add(() -> {
+                        int n = bookmarkList.count();
+                        String b = tr("mcphoneonlinereader.bookmark.tab", "书签");
+                        return n > 0 ? (b + " " + n) : b;
+                    })
+                    .maxGap(10);
             jumpRow.add(new Widgets.Btn(() -> tr("mcphoneonlinereader.page.toc_first_short", "首章"),
                     () -> tocList.scrollToRow(0, false)).style(Widgets.Btn.Style.TONAL));
             jumpRow.add(new Widgets.Btn(() -> tr("mcphoneonlinereader.page.toc_current_short", "当前"),
@@ -245,7 +379,11 @@ final class ReaderSheets {
         @Override
         public void layout(int x, int y, int width, int height) {
             super.layout(x, y, width, height);
-            int cy = y + 13;
+            modeTabs.layout(x, y, width, Widgets.TextTabs.H);
+            int bodyY = y + Widgets.TextTabs.H + 3;
+            bookmarkList.layout(x, bodyY, width, Math.max(24, y + height - bodyY));
+
+            int cy = bodyY;
             searchBox.layout(x, cy, width, 16);
             cy += 19;
             int jh = jumpRow.preferredHeight(width);
@@ -257,25 +395,25 @@ final class ReaderSheets {
         @Override
         public void render(AeroGraphics g) {
             if (!visible || width <= 16) return;
-            AeroPalette p = g.palette();
-            String t = tr("mcphoneonlinereader.page.toc", "目录");
-            Ui.bold(g, t, x, y, p.textPrimary());
-            String cnt = String.valueOf(totalChapters);
-            int cx = x + Ui.boldWidth(t) + 5;
-            int cw = Ui.tw(cnt) + 8;
-            g.fillRounded(cx, y - 1, cw, 11, 5, Ui.tonal(p));
-            Ui.text(g, cnt, cx + 4, y, p.accentColor());
-
-            searchBox.render(g);
-            jumpRow.render(g);
-            tocList.render(g);
+            modeTabs.render(g);
+            if (mode == 1) {
+                bookmarkList.render(g);
+            } else {
+                searchBox.render(g);
+                jumpRow.render(g);
+                tocList.render(g);
+            }
         }
 
-        @Override public void tick() { searchBox.tick(); }
+        @Override public void tick() { if (mode == 0) searchBox.tick(); }
 
         @Override
         public boolean mouseClicked(double mx, double my, int button) {
             if (!visible || !enabled || !contains(mx, my)) return false;
+            if (modeTabs.contains(mx, my) && modeTabs.mouseClicked(mx, my, button)) return true;
+            if (mode == 1) {
+                return bookmarkList.contains(mx, my) && bookmarkList.mouseClicked(mx, my, button);
+            }
             if (TabPage.clickField(searchBox, mx, my, button)) return true;
             if (jumpRow.contains(mx, my) && jumpRow.mouseClicked(mx, my, button)) return true;
             return tocList.contains(mx, my) && tocList.mouseClicked(mx, my, button);
@@ -283,31 +421,35 @@ final class ReaderSheets {
 
         @Override
         public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
-            return tocList.mouseDragged(mx, my, button, dx, dy);
+            return mode == 1
+                    ? bookmarkList.mouseDragged(mx, my, button, dx, dy)
+                    : tocList.mouseDragged(mx, my, button, dx, dy);
         }
 
         @Override
         public boolean mouseReleased(double mx, double my, int button) {
+            if (mode == 1) return bookmarkList.mouseReleased(mx, my, button);
             return jumpRow.mouseReleased(mx, my, button) | tocList.mouseReleased(mx, my, button);
         }
 
         @Override
         public boolean mouseScrolled(double mx, double my, double sx, double sy) {
+            if (mode == 1) return bookmarkList.contains(mx, my) && bookmarkList.mouseScrolled(mx, my, sx, sy);
             return tocList.contains(mx, my) && tocList.mouseScrolled(mx, my, sx, sy);
         }
 
         @Override
         public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-            return searchBox.capturesKeyboard() && searchBox.keyPressed(keyCode, scanCode, modifiers);
+            return mode == 0 && searchBox.capturesKeyboard() && searchBox.keyPressed(keyCode, scanCode, modifiers);
         }
 
         @Override
         public boolean charTyped(int codePoint, int modifiers) {
-            return searchBox.capturesKeyboard() && searchBox.charTyped(codePoint, modifiers);
+            return mode == 0 && searchBox.capturesKeyboard() && searchBox.charTyped(codePoint, modifiers);
         }
 
-        @Override public boolean focusable() { return enabled && searchBox.focusable(); }
-        @Override public boolean capturesKeyboard() { return searchBox.capturesKeyboard(); }
+        @Override public boolean focusable() { return enabled && mode == 0 && searchBox.focusable(); }
+        @Override public boolean capturesKeyboard() { return mode == 0 && searchBox.capturesKeyboard(); }
 
         @Override
         public void onFocusChanged(boolean focused) {
@@ -320,29 +462,48 @@ final class ReaderSheets {
             searchBox.onInputCancelled();
             jumpRow.onInputCancelled();
             tocList.onInputCancelled();
+            bookmarkList.onInputCancelled();
         }
     }
 
     // ================================================================
-    //  平板端：左侧可折叠常驻目录栏
+    //  平板端：左侧可折叠常驻目录 / 书签栏
     // ================================================================
 
     static final class SidebarTocPane extends AbstractModernWidget {
 
+        private int mode; // 0=目录, 1=书签
+        private final Widgets.TextTabs modeTabs;
         private final AeroTextField searchBox;
         private final Widgets.IconBtn closeBtn;
         private final Widgets.TextTabs quickJumps;
         final TocListWidget tocList;
+        final BookmarkListWidget bookmarkList;
         private int currentChapter;
 
-        SidebarTocPane(List<OnlineBook.Chapter> chapters, int initialChapter,
-                       IntConsumer onSelect, Runnable onClose) {
+        SidebarTocPane(String bookKey, List<OnlineBook.Chapter> chapters, int initialChapter,
+                       IntConsumer onSelect, BiConsumer<Integer, Integer> onSelectBookmark, Runnable onClose) {
             this.currentChapter = initialChapter;
             this.tocList = new TocListWidget(chapters, initialChapter, onSelect);
+            this.bookmarkList = new BookmarkListWidget(bookKey, onSelectBookmark, null);
             this.searchBox = new AeroTextField(tr("mcphoneonlinereader.toc.search_hint_short", "搜索章节…"))
                     .maxLength(36)
                     .clearable(true)
                     .onChanged(tocList::setFilter);
+            this.modeTabs = new Widgets.TextTabs(() -> mode, i -> {
+                mode = i;
+                if (mode == 1) {
+                    searchBox.onFocusChanged(false);
+                    bookmarkList.reload();
+                }
+            })
+                    .add(() -> tr("mcphoneonlinereader.page.toc", "目录"))
+                    .add(() -> {
+                        int n = bookmarkList.count();
+                        String b = tr("mcphoneonlinereader.bookmark.tab", "书签");
+                        return n > 0 ? (b + "(" + n + ")") : b;
+                    })
+                    .maxGap(6);
             this.closeBtn = new Widgets.IconBtn(Glyph.CLOSE, onClose);
             this.quickJumps = new Widgets.TextTabs(() -> 1, i -> {
                 if (i == 0) tocList.scrollToRow(0, false);
@@ -360,10 +521,15 @@ final class ReaderSheets {
             tocList.setCurrentChapter(chapter);
         }
 
-        void setChapters(List<OnlineBook.Chapter> chapters, int chapter) {
+        void refreshBookmarks(String bookKey) {
+            bookmarkList.setBookKey(bookKey);
+        }
+
+        void setChapters(String bookKey, List<OnlineBook.Chapter> chapters, int chapter) {
             this.currentChapter = chapter;
             searchBox.setText("");
             tocList.setChapters(chapters, chapter);
+            bookmarkList.setBookKey(bookKey);
         }
 
         @Override
@@ -377,9 +543,12 @@ final class ReaderSheets {
             int pad = 3;
             int innerW = Math.max(20, width - pad * 2);
             closeBtn.layout(x + width - 16, y + 1, 14, 14);
-            searchBox.layout(x + pad, y + 17, innerW, 16);
-            quickJumps.layout(x + pad, y + 35, innerW, Widgets.TextTabs.H);
-            int listY = y + 51;
+            modeTabs.layout(x + 17, y + 1, Math.max(24, width - 35), Widgets.TextTabs.H);
+            int bodyY = y + 17;
+            bookmarkList.layout(x + 2, bodyY, Math.max(20, width - 5), Math.max(20, y + height - bodyY - 2));
+            searchBox.layout(x + pad, bodyY, innerW, 16);
+            quickJumps.layout(x + pad, bodyY + 18, innerW, Widgets.TextTabs.H);
+            int listY = bodyY + 34;
             tocList.layout(x + 2, listY, Math.max(20, width - 5), Math.max(20, y + height - listY - 2));
         }
 
@@ -390,23 +559,31 @@ final class ReaderSheets {
             Ui.rect(g, x, y, width, height, Ui.barBg(p));
             Ui.rect(g, x + width - 1, y, 1, height, Ui.hair(p));
 
-            // 顶部集成返回箭标（对齐 ModernPhonePage 原生左上角返回命中区）+ 标题 + 收起按钮
-            boolean backHov = g.hovered(x, y, 18, 16);
-            Glyph.BACK.draw(g, x + 5, y + 3, backHov ? p.textPrimary() : p.textSecondary());
-            Ui.bold(g, tr("mcphoneonlinereader.page.toc", "目录"), x + 17, y + 3, p.textPrimary());
+            // 顶部集成返回箭标（对齐 ModernPhonePage 原生左上角返回命中区）+ 目录/书签切换 + 收起按钮
+            boolean backHov = g.hovered(x, y, 16, 16);
+            Glyph.BACK.draw(g, x + 4, y + 3, backHov ? p.textPrimary() : p.textSecondary());
+            modeTabs.render(g);
             closeBtn.render(g);
 
-            searchBox.render(g);
-            quickJumps.render(g);
-            tocList.render(g);
+            if (mode == 1) {
+                bookmarkList.render(g);
+            } else {
+                searchBox.render(g);
+                quickJumps.render(g);
+                tocList.render(g);
+            }
         }
 
-        @Override public void tick() { searchBox.tick(); }
+        @Override public void tick() { if (mode == 0) searchBox.tick(); }
 
         @Override
         public boolean mouseClicked(double mx, double my, int button) {
             if (!visible || !enabled || !contains(mx, my)) return false;
             if (closeBtn.contains(mx, my) && closeBtn.mouseClicked(mx, my, button)) return true;
+            if (modeTabs.contains(mx, my) && modeTabs.mouseClicked(mx, my, button)) return true;
+            if (mode == 1) {
+                return bookmarkList.contains(mx, my) && bookmarkList.mouseClicked(mx, my, button);
+            }
             if (TabPage.clickField(searchBox, mx, my, button)) return true;
             if (quickJumps.contains(mx, my) && quickJumps.mouseClicked(mx, my, button)) return true;
             return tocList.contains(mx, my) && tocList.mouseClicked(mx, my, button);
@@ -414,31 +591,36 @@ final class ReaderSheets {
 
         @Override
         public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
-            return tocList.mouseDragged(mx, my, button, dx, dy);
+            return mode == 1
+                    ? bookmarkList.mouseDragged(mx, my, button, dx, dy)
+                    : tocList.mouseDragged(mx, my, button, dx, dy);
         }
 
         @Override
         public boolean mouseReleased(double mx, double my, int button) {
-            return closeBtn.mouseReleased(mx, my, button) | tocList.mouseReleased(mx, my, button);
+            boolean r = closeBtn.mouseReleased(mx, my, button);
+            r |= (mode == 1 ? bookmarkList.mouseReleased(mx, my, button) : tocList.mouseReleased(mx, my, button));
+            return r;
         }
 
         @Override
         public boolean mouseScrolled(double mx, double my, double sx, double sy) {
+            if (mode == 1) return bookmarkList.contains(mx, my) && bookmarkList.mouseScrolled(mx, my, sx, sy);
             return tocList.contains(mx, my) && tocList.mouseScrolled(mx, my, sx, sy);
         }
 
         @Override
         public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-            return searchBox.capturesKeyboard() && searchBox.keyPressed(keyCode, scanCode, modifiers);
+            return mode == 0 && searchBox.capturesKeyboard() && searchBox.keyPressed(keyCode, scanCode, modifiers);
         }
 
         @Override
         public boolean charTyped(int codePoint, int modifiers) {
-            return searchBox.capturesKeyboard() && searchBox.charTyped(codePoint, modifiers);
+            return mode == 0 && searchBox.capturesKeyboard() && searchBox.charTyped(codePoint, modifiers);
         }
 
-        @Override public boolean focusable() { return enabled && searchBox.focusable(); }
-        @Override public boolean capturesKeyboard() { return searchBox.capturesKeyboard(); }
+        @Override public boolean focusable() { return enabled && mode == 0 && searchBox.focusable(); }
+        @Override public boolean capturesKeyboard() { return mode == 0 && searchBox.capturesKeyboard(); }
 
         @Override
         public void onFocusChanged(boolean focused) {
@@ -451,6 +633,7 @@ final class ReaderSheets {
             searchBox.onInputCancelled();
             closeBtn.onInputCancelled();
             tocList.onInputCancelled();
+            bookmarkList.onInputCancelled();
         }
     }
 }

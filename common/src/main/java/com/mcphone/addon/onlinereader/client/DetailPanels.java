@@ -3,6 +3,7 @@ package com.mcphone.addon.onlinereader.client;
 import com.mcphone.addon.onlinereader.data.AggregatedHit;
 import com.mcphone.addon.onlinereader.data.BookOrigin;
 import com.mcphone.addon.onlinereader.data.BookStore;
+import com.mcphone.addon.onlinereader.data.OfflineCacheManager;
 import com.mcphone.addon.onlinereader.data.OnlineSourceLibrary;
 import com.mcphone.addon.onlinereader.data.ProgressStore;
 import com.mcphone.addon.onlinereader.data.SourceAuthStore;
@@ -48,14 +49,27 @@ final class DetailPanels {
         private final Widgets.Btn deleteFull;
         private final Widgets.Btn deleteIcon;
 
+        interface ExtraActions {
+            void onFetchIntro(BookStore.CachedBook book);
+            void onCacheNext50(BookStore.CachedBook book);
+            void onCacheAll(BookStore.CachedBook book);
+            void onCancelCache(BookStore.CachedBook book);
+            void onCheckUpdate(BookStore.CachedBook book);
+        }
+
         private final SmoothValue scroll = new SmoothValue(0f, 16f);
         private float maxScroll;
         private boolean draggingScroll;
         private int viewTop;
         private int viewBottom;
-        private final Consumer<BookStore.CachedBook> onFetchIntro;
+        private final ExtraActions extraActions;
         private boolean loadingIntro;
+        private boolean checkingUpdate;
         private int fetchHitX, fetchHitY, fetchHitW, fetchHitH;
+        private int cache50X, cache50Y, cache50W, cache50H;
+        private int cacheAllX, cacheAllY, cacheAllW, cacheAllH;
+        private int cancelCacheX, cancelCacheY, cancelCacheW, cancelCacheH;
+        private int updateHitX, updateHitY, updateHitW, updateHitH;
 
         BookDetail(boolean pane,
                    Consumer<BookStore.CachedBook> onRead,
@@ -68,9 +82,9 @@ final class DetailPanels {
                    Consumer<BookStore.CachedBook> onRead,
                    Consumer<BookStore.CachedBook> onSwitchSource,
                    Consumer<BookStore.CachedBook> onRemove,
-                   Consumer<BookStore.CachedBook> onFetchIntro) {
+                   ExtraActions extraActions) {
             this.pane = pane;
-            this.onFetchIntro = onFetchIntro;
+            this.extraActions = extraActions;
             continueFull = new Widgets.Btn(() -> tr("mcphoneonlinereader.page.continue_reading", "继续阅读"),
                     () -> { if (selected != null) onRead.accept(selected); })
                     .style(Widgets.Btn.Style.FILLED).glyph(Glyph.PLAY);
@@ -106,11 +120,16 @@ final class DetailPanels {
                 maxScroll = 0f;
                 draggingScroll = false;
                 loadingIntro = false;
+                checkingUpdate = false;
             }
         }
 
         void setLoadingIntro(boolean loading) {
             this.loadingIntro = loading;
+        }
+
+        void setCheckingUpdate(boolean checking) {
+            this.checkingUpdate = checking;
         }
 
         BookStore.CachedBook selected() {
@@ -236,6 +255,8 @@ final class DetailPanels {
             String chCount = tr("mcphoneonlinereader.page.chapter_count", "目录共 %s 章", total);
             List<String> introLines = introLinesFor(innerW);
 
+            int cacheBlockH = measureCacheBlockHeight(innerW);
+
             if (nw) {
                 int cw = 24;
                 int ch = BookCoverDrawable.heightFor(cw);
@@ -252,6 +273,8 @@ final class DetailPanels {
                 h += chapterLines.size() * 10 + 3;
                 if (!sourceLines.isEmpty()) h += sourceLines.size() * 10 + 2;
                 if (!countLines.isEmpty()) h += countLines.size() * 10;
+                // 离线缓存与追更区块
+                h += cacheBlockH;
                 // 简介区块（分隔线 + 标题 + 正文）
                 h += 6 + 12 + introLines.size() * 10 + 2;
                 return new MeasuredBook(true, cw, ch, readIdx, total, fresh, finished, frac, pct, ch,
@@ -273,9 +296,32 @@ final class DetailPanels {
             int heroH = Math.max(ch, rightH);
 
             List<String> chapterLines = Ui.wrap(chapTitle, innerW, 10);
-            int h = heroH + 7 + 12 + 4 + 6 + chapterLines.size() * 11 + 6 + 12 + introLines.size() * 10 + 2;
+            int h = heroH + 7 + 12 + 4 + 6 + chapterLines.size() * 11 + cacheBlockH + 6 + 12 + introLines.size() * 10 + 2;
             return new MeasuredBook(false, cw, ch, readIdx, total, fresh, finished, frac, pct, heroH,
                     titleLines, authorLines, sourceLines, countLines, chapterLines, introLines, h);
+        }
+
+        private int measureCacheBlockHeight(int innerW) {
+            if (selected == null || extraActions == null) return 0;
+            OfflineCacheManager.TaskStatus task = OfflineCacheManager.statusOf(selected.cacheKey());
+            int h = 6 + 11; // 分隔线 + 已缓存计数行
+            if (task.running()) {
+                h += 6 + 15; // 进度条 + 取消按钮行
+                return h;
+            }
+            String l1 = tr("mcphoneonlinereader.cache.next50", "缓存50章");
+            String l2 = tr("mcphoneonlinereader.cache.all", "全本缓存");
+            String l3 = checkingUpdate
+                    ? tr("mcphoneonlinereader.cache.checking", "检查中…")
+                    : tr("mcphoneonlinereader.cache.check_update", "检查更新");
+            int w1 = Ui.tw(l1) + 8;
+            int w2 = Ui.tw(l2) + 8;
+            int w3 = Ui.tw(l3) + 8;
+            int rows = 1;
+            int cur = w1;
+            if (cur + 3 + w2 > innerW) { rows++; cur = w2; } else { cur += 3 + w2; }
+            if (cur + 3 + w3 > innerW) { rows++; }
+            return h + rows * 15 + 2;
         }
 
         @Override
@@ -334,6 +380,10 @@ final class DetailPanels {
                     ? selected.detailUrl()
                     : (selected.source() != null ? selected.source().url() : null);
             fetchHitW = 0;
+            cache50W = 0;
+            cacheAllW = 0;
+            cancelCacheW = 0;
+            updateHitW = 0;
 
             g.clipped(ix, viewTop, innerW, viewH, () -> {
                 int cy = viewTop - Math.round(scrollOff);
@@ -430,12 +480,76 @@ final class DetailPanels {
                     }
                 }
 
+                // 离线缓存与追更区块
+                if (extraActions != null) {
+                    Ui.hline(g, ix, cy + 2, drawW, AeroPalette.withAlpha(p.textSecondary(), 0x26));
+                    cy += 6;
+                    OfflineCacheManager.TaskStatus task = OfflineCacheManager.statusOf(selected.cacheKey());
+                    int cachedCount = OfflineCacheManager.cachedChapterCountFast(selected);
+                    String cacheInfo = task.running()
+                            ? tr("mcphoneonlinereader.cache.progress", "正在缓存 %s/%s 章…", task.done(), task.total())
+                            : tr("mcphoneonlinereader.cache.count", "离线缓存 %s/%s 章", cachedCount, layout.total());
+                    Ui.text(g, Ui.fit(g, cacheInfo, drawW), ix, cy,
+                            task.running() ? p.accentColor() : p.textSecondary());
+                    cy += 11;
+                    if (task.running()) {
+                        Ui.progress(g, ix, cy, drawW, 3, task.progress(), p.accentColor(), Ui.track(p));
+                        cy += 6;
+                        String cancelLabel = tr("mcphoneonlinereader.cache.cancel", "取消缓存");
+                        int cw2 = Math.min(drawW, Ui.tw(cancelLabel) + 10);
+                        boolean hov = g.hovered(ix, cy, cw2, 13);
+                        g.fillRounded(ix, cy, cw2, 13, 6, hov ? Ui.dangerBg(p) : Ui.surfaceHi(p));
+                        Ui.textCenter(g, cancelLabel, ix + cw2 / 2, cy + (13 - Ui.LINE_H) / 2, Ui.danger(p));
+                        if (cy + 13 >= viewTop && cy <= viewBottom) {
+                            cancelCacheX = ix; cancelCacheY = cy; cancelCacheW = cw2; cancelCacheH = 13;
+                        }
+                        cy += 15;
+                    } else {
+                        String l1 = tr("mcphoneonlinereader.cache.next50", "缓存50章");
+                        String l2 = tr("mcphoneonlinereader.cache.all", "全本缓存");
+                        String l3 = checkingUpdate
+                                ? tr("mcphoneonlinereader.cache.checking", "检查中…")
+                                : tr("mcphoneonlinereader.cache.check_update", "检查更新");
+                        int px = ix;
+                        int py = cy;
+                        int w1 = Math.min(drawW, Ui.tw(l1) + 8);
+                        boolean h1 = g.hovered(px, py, w1, 13);
+                        g.fillRounded(px, py, w1, 13, 6, h1 ? Ui.tonalStrong(p) : Ui.tonal(p));
+                        Ui.textCenter(g, Ui.fit(g, l1, w1 - 4), px + w1 / 2, py + (13 - Ui.LINE_H) / 2, p.accentColor());
+                        if (py + 13 >= viewTop && py <= viewBottom) {
+                            cache50X = px; cache50Y = py; cache50W = w1; cache50H = 13;
+                        }
+                        px += w1 + 3;
+
+                        int w2 = Math.min(drawW, Ui.tw(l2) + 8);
+                        if (px + w2 > ix + drawW && px > ix) { px = ix; py += 15; }
+                        boolean h2 = g.hovered(px, py, w2, 13);
+                        g.fillRounded(px, py, w2, 13, 6, h2 ? Ui.tonalStrong(p) : Ui.surfaceHi(p));
+                        Ui.textCenter(g, Ui.fit(g, l2, w2 - 4), px + w2 / 2, py + (13 - Ui.LINE_H) / 2, p.textPrimary());
+                        if (py + 13 >= viewTop && py <= viewBottom) {
+                            cacheAllX = px; cacheAllY = py; cacheAllW = w2; cacheAllH = 13;
+                        }
+                        px += w2 + 3;
+
+                        int w3 = Math.min(drawW, Ui.tw(l3) + 8);
+                        if (px + w3 > ix + drawW && px > ix) { px = ix; py += 15; }
+                        boolean h3 = !checkingUpdate && g.hovered(px, py, w3, 13);
+                        g.fillRounded(px, py, w3, 13, 6, h3 ? Ui.hover(p) : Ui.surfaceHi(p));
+                        Ui.textCenter(g, Ui.fit(g, l3, w3 - 4), px + w3 / 2, py + (13 - Ui.LINE_H) / 2,
+                                checkingUpdate ? p.textSecondary() : p.textPrimary());
+                        if (!checkingUpdate && py + 13 >= viewTop && py <= viewBottom) {
+                            updateHitX = px; updateHitY = py; updateHitW = w3; updateHitH = 13;
+                        }
+                        cy = py + 15 + 2;
+                    }
+                }
+
                 // 简介区块（分隔线 + 标题 + 手动获取/刷新 + 完整折行正文）
                 Ui.hline(g, ix, cy + 2, drawW, AeroPalette.withAlpha(p.textSecondary(), 0x26));
                 cy += 6;
                 String introHeading = tr("mcphoneonlinereader.shelf.intro_heading", "简介");
                 Ui.bold(g, introHeading, ix, cy, p.textSecondary());
-                if (onFetchIntro != null && !loadingIntro && !selected.detailUrl().isBlank()) {
+                if (extraActions != null && !loadingIntro && !selected.detailUrl().isBlank()) {
                     String actionLabel = selected.intro().isBlank()
                             ? tr("mcphoneonlinereader.shelf.intro_fetch", "获取简介")
                             : tr("mcphoneonlinereader.page.refresh", "刷新");
@@ -491,12 +605,33 @@ final class DetailPanels {
         public boolean mouseClicked(double mx, double my, int button) {
             if (selected == null || !visible || !enabled) return false;
             if (actions.mouseClicked(mx, my, button)) return true;
-            if (button == BUTTON_LEFT && onFetchIntro != null && !loadingIntro && fetchHitW > 0
-                    && mx >= fetchHitX && mx < fetchHitX + fetchHitW
-                    && my >= fetchHitY && my < fetchHitY + fetchHitH
-                    && my >= viewTop && my < viewBottom) {
-                onFetchIntro.accept(selected);
-                return true;
+            if (button == BUTTON_LEFT && extraActions != null && my >= viewTop && my < viewBottom) {
+                if (cancelCacheW > 0 && mx >= cancelCacheX && mx < cancelCacheX + cancelCacheW
+                        && my >= cancelCacheY && my < cancelCacheY + cancelCacheH) {
+                    extraActions.onCancelCache(selected);
+                    return true;
+                }
+                if (cache50W > 0 && mx >= cache50X && mx < cache50X + cache50W
+                        && my >= cache50Y && my < cache50Y + cache50H) {
+                    extraActions.onCacheNext50(selected);
+                    return true;
+                }
+                if (cacheAllW > 0 && mx >= cacheAllX && mx < cacheAllX + cacheAllW
+                        && my >= cacheAllY && my < cacheAllY + cacheAllH) {
+                    extraActions.onCacheAll(selected);
+                    return true;
+                }
+                if (!checkingUpdate && updateHitW > 0 && mx >= updateHitX && mx < updateHitX + updateHitW
+                        && my >= updateHitY && my < updateHitY + updateHitH) {
+                    extraActions.onCheckUpdate(selected);
+                    return true;
+                }
+                if (!loadingIntro && fetchHitW > 0
+                        && mx >= fetchHitX && mx < fetchHitX + fetchHitW
+                        && my >= fetchHitY && my < fetchHitY + fetchHitH) {
+                    extraActions.onFetchIntro(selected);
+                    return true;
+                }
             }
             if (button == BUTTON_LEFT && maxScroll > 0f && mx >= x && mx < x + width && my >= viewTop && my < viewBottom) {
                 draggingScroll = true;

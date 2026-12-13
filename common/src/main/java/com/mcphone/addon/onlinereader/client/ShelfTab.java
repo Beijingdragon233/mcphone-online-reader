@@ -1,10 +1,12 @@
 package com.mcphone.addon.onlinereader.client;
 
 import com.mcphone.addon.onlinereader.data.BookStore;
+import com.mcphone.addon.onlinereader.data.OfflineCacheManager;
 import com.mcphone.addon.onlinereader.data.OnlineBook;
 import com.mcphone.addon.onlinereader.data.OnlineHttpClient;
 import com.mcphone.addon.onlinereader.data.ProgressStore;
 import com.mcphone.addon.onlinereader.data.ReaderPrefs;
+import com.mcphone.addon.onlinereader.data.SourceDiagnostics;
 import com.mcphone.modernui.api.i18n.ModernI18n;
 import com.mcphone.modernui.api.render.AeroGraphics;
 import com.mcphone.modernui.api.theme.AeroPalette;
@@ -36,6 +38,8 @@ final class ShelfTab extends TabPage {
     private DetailPanels.BookDetail activeSheetDetail;
     private final Set<String> introRequestedKeys = new HashSet<>();
     private final Set<String> introFetchingKeys = new HashSet<>();
+    private final Set<String> updatingKeys = new HashSet<>();
+    private final DetailPanels.BookDetail.ExtraActions extraActions;
     private final EmptyState emptyAll;
     private final EmptyState emptyGroup;
 
@@ -70,11 +74,18 @@ final class ShelfTab extends TabPage {
         this.moreBtn = new Widgets.IconBtn(Glyph.MORE, this::openMenu);
         actions.add(viewBtn);
         actions.add(moreBtn);
+        this.extraActions = new DetailPanels.BookDetail.ExtraActions() {
+            @Override public void onFetchIntro(BookStore.CachedBook b) { requestIntro(b, true); }
+            @Override public void onCacheNext50(BookStore.CachedBook b) { startBookCache(b, 50); }
+            @Override public void onCacheAll(BookStore.CachedBook b) { startBookCache(b, 0); }
+            @Override public void onCancelCache(BookStore.CachedBook b) { cancelBookCache(b); }
+            @Override public void onCheckUpdate(BookStore.CachedBook b) { checkBookUpdate(b); }
+        };
         this.detail = new DetailPanels.BookDetail(true,
                 page::openCached,
                 page::openSourceSwitcherForCached,
                 page::confirmRemoveCachedBook,
-                b -> requestIntro(b, true));
+                extraActions);
         this.emptyAll = new EmptyState(EmptyState.Art.BOOKS,
                 () -> tr("mcphoneonlinereader.shelf.empty_title", "书架还是空的"),
                 () -> tr("mcphoneonlinereader.shelf.empty_hint", "搜索在线书籍，或导入书源后开始阅读"))
@@ -138,6 +149,7 @@ final class ShelfTab extends TabPage {
         detail.setSelected(active);
         if (active != null) {
             detail.setLoadingIntro(introFetchingKeys.contains(active.cacheKey()));
+            detail.setCheckingUpdate(updatingKeys.contains(active.cacheKey()));
             if (tablet) requestIntro(active, false);
         }
         list.setSelectedCacheKey(selectedKey);
@@ -171,6 +183,7 @@ final class ShelfTab extends TabPage {
                 selectedKey = book.cacheKey();
                 detail.setSelected(book);
                 detail.setLoadingIntro(introFetchingKeys.contains(book.cacheKey()));
+                detail.setCheckingUpdate(updatingKeys.contains(book.cacheKey()));
                 requestIntro(book, false);
                 list.setSelectedCacheKey(selectedKey);
             }
@@ -207,9 +220,10 @@ final class ShelfTab extends TabPage {
                     if (ref[0] != null) ref[0].dismiss();
                     page.confirmRemoveCachedBook(b);
                 },
-                b -> requestIntro(b, true));
+                extraActions);
         content.setSelected(book);
         content.setLoadingIntro(introFetchingKeys.contains(book.cacheKey()));
+        content.setCheckingUpdate(updatingKeys.contains(book.cacheKey()));
         activeSheetDetail = content;
         requestIntro(book, false);
         ref[0] = new Overlays.Sheet(content).pinHeight(true);
@@ -274,6 +288,90 @@ final class ShelfTab extends TabPage {
                 && activeSheetDetail.selected().cacheKey().equals(cacheKey)) {
             activeSheetDetail.setLoadingIntro(loading);
         }
+    }
+
+    private void syncUpdateLoadingState(String cacheKey, boolean checking) {
+        if (detail.selected() != null && detail.selected().cacheKey().equals(cacheKey)) {
+            detail.setCheckingUpdate(checking);
+        }
+        if (activeSheetDetail != null && activeSheetDetail.selected() != null
+                && activeSheetDetail.selected().cacheKey().equals(cacheKey)) {
+            activeSheetDetail.setCheckingUpdate(checking);
+        }
+    }
+
+    private void startBookCache(BookStore.CachedBook book, int maxChapters) {
+        if (book == null) return;
+        int from = maxChapters > 0 ? ProgressStore.get(book.cacheKey()).chapter() : 0;
+        boolean started = OfflineCacheManager.startDownload(book, from, maxChapters, status ->
+                Minecraft.getInstance().execute(() -> {
+                    if (page.isClosed()) return;
+                    if (status.failed() > 0) {
+                        page.showToast(tr("mcphoneonlinereader.cache.done_partial",
+                                "缓存完成：%s 成功，%s 失败", status.done(), status.failed()), 2.6f);
+                    } else {
+                        page.showToast(tr("mcphoneonlinereader.cache.done",
+                                "离线缓存完成（%s/%s 章）", status.done(), status.total()), 2.2f);
+                    }
+                }));
+        if (started) {
+            page.showToast(maxChapters > 0
+                    ? tr("mcphoneonlinereader.cache.started_n", "开始后台缓存后续 %s 章…", maxChapters)
+                    : tr("mcphoneonlinereader.cache.started_all", "开始后台缓存全本…"), 2.0f);
+        } else {
+            page.showToast(tr("mcphoneonlinereader.cache.cannot_start", "无法启动缓存（可能已在缓存中或原书源已失效）"), 2.0f);
+        }
+    }
+
+    private void cancelBookCache(BookStore.CachedBook book) {
+        if (book == null) return;
+        if (OfflineCacheManager.cancel(book.cacheKey())) {
+            page.showToast(tr("mcphoneonlinereader.cache.cancelled", "已取消离线缓存"), 1.6f);
+        }
+    }
+
+    private void checkBookUpdate(BookStore.CachedBook book) {
+        if (book == null || book.detailUrl().isBlank()) return;
+        String key = book.cacheKey();
+        if (!updatingKeys.add(key)) return;
+        syncUpdateLoadingState(key, true);
+        page.showToast(tr("mcphoneonlinereader.cache.checking_toast", "正在检查《%s》目录更新…", book.title()), 1.8f);
+        OnlineHttpClient.ioExecutor().execute(() -> {
+            try {
+                OfflineCacheManager.UpdateResult res = OfflineCacheManager.checkUpdates(book);
+                Minecraft.getInstance().execute(() -> {
+                    updatingKeys.remove(key);
+                    if (page.isClosed()) return;
+                    syncUpdateLoadingState(key, false);
+                    reload();
+                    if (activeSheetDetail != null && activeSheetDetail.selected() != null
+                            && activeSheetDetail.selected().cacheKey().equals(key)) {
+                        for (BookStore.CachedBook refreshed : shelf) {
+                            if (refreshed.cacheKey().equals(key)) {
+                                activeSheetDetail.setSelected(refreshed);
+                                break;
+                            }
+                        }
+                    }
+                    if (res.added() > 0) {
+                        page.showToast(tr("mcphoneonlinereader.cache.updated_added",
+                                "发现 %s 章新内容（共 %s 章）", res.added(), res.newCount()), 2.6f);
+                    } else {
+                        page.showToast(tr("mcphoneonlinereader.cache.updated_none",
+                                "已是最新目录（共 %s 章）", res.newCount()), 2.0f);
+                    }
+                });
+            } catch (Throwable t) {
+                String reason = SourceDiagnostics.shortReason(t);
+                Minecraft.getInstance().execute(() -> {
+                    updatingKeys.remove(key);
+                    if (page.isClosed()) return;
+                    syncUpdateLoadingState(key, false);
+                    page.showToast(tr("mcphoneonlinereader.cache.update_failed",
+                            "检查更新失败：%s", reason), 2.4f);
+                });
+            }
+        });
     }
 
     // ------------------------------------------------------------------

@@ -50,7 +50,11 @@ public final class LegadoSource {
     private final String loginUrl;
     private final String loginUi;
     private final String loginCheckJs;
+    private final boolean enabledExplore;
+    private final String exploreUrl;
+    private final String exploreBookUrl;
     private final RuleSet search;
+    private final RuleSet explore;
     private final RuleSet bookInfo;
     private final RuleSet toc;
     private final RuleSet content;
@@ -60,7 +64,8 @@ public final class LegadoSource {
                          String group, String header, String jsLib,
                          String searchUrl, String searchBookUrl, String bookInfoInit,
                          String concurrentRate, String loginUrl, String loginUi, String loginCheckJs,
-                         RuleSet search, RuleSet bookInfo, RuleSet toc, RuleSet content, String raw) {
+                         boolean enabledExplore, String exploreUrl, String exploreBookUrl,
+                         RuleSet search, RuleSet explore, RuleSet bookInfo, RuleSet toc, RuleSet content, String raw) {
         this.name = name; this.url = url; this.type = type; this.enabled = enabled;
         this.group = group == null ? "" : group.trim();
         this.header = header == null ? "" : header;
@@ -72,7 +77,10 @@ public final class LegadoSource {
         this.loginUrl = loginUrl == null ? "" : loginUrl.trim();
         this.loginUi = loginUi == null ? "" : loginUi.trim();
         this.loginCheckJs = loginCheckJs == null ? "" : loginCheckJs.trim();
-        this.search = search; this.bookInfo = bookInfo;
+        this.enabledExplore = enabledExplore;
+        this.exploreUrl = exploreUrl == null ? "" : exploreUrl.trim();
+        this.exploreBookUrl = exploreBookUrl == null ? "" : exploreBookUrl.trim();
+        this.search = search; this.explore = explore; this.bookInfo = bookInfo;
         this.toc = toc; this.content = content; this.raw = raw;
     }
 
@@ -90,9 +98,14 @@ public final class LegadoSource {
     public String loginUrl() { return loginUrl; }
     public String loginUi() { return loginUi; }
     public String loginCheckJs() { return loginCheckJs; }
+    public boolean enabledExplore() { return enabledExplore; }
+    public String exploreUrl() { return exploreUrl; }
+    public String exploreBookUrl() { return exploreBookUrl; }
+    public boolean hasExplore() { return enabledExplore && !exploreUrl.isEmpty() && (type == 0 || type == 3); }
     public boolean hasLoginSupport() { return !loginUi.isEmpty() || !loginUrl.isEmpty(); }
     public boolean hasLoginUrlHttp() { return loginUrl.startsWith("http://") || loginUrl.startsWith("https://"); }
     public RuleSet search() { return search; }
+    public RuleSet explore() { return explore; }
     public RuleSet bookInfo() { return bookInfo; }
     public RuleSet toc() { return toc; }
     public RuleSet content() { return content; }
@@ -188,6 +201,11 @@ public final class LegadoSource {
                 str(rs, "bookList"), str(rs, "name"), str(rs, "author"), str(rs, "kind"),
                 str(rs, "wordCount"), str(rs, "lastChapter"), str(rs, "intro"), str(rs, "coverUrl"),
                 "", "", "", "", "", "", "");
+        JsonObject re = obj(o, "ruleExplore");
+        RuleSet explore = new RuleSet(
+                str(re, "bookList"), str(re, "name"), str(re, "author"), str(re, "kind"),
+                str(re, "wordCount"), str(re, "lastChapter"), str(re, "intro"), str(re, "coverUrl"),
+                "", "", "", "", "", "", "");
         JsonObject bi = obj(o, "ruleBookInfo");
         RuleSet bookInfo = new RuleSet("", str(bi, "name"), str(bi, "author"), str(bi, "kind"),
                 str(bi, "wordCount"), str(bi, "lastChapter"), str(bi, "intro"), str(bi, "coverUrl"),
@@ -201,12 +219,17 @@ public final class LegadoSource {
 
         String searchUrl = str(o, "searchUrl");
         String searchBookUrl = str(rs, "bookUrl");
+        String exploreUrl = strOrJson(o, "exploreUrl");
+        String exploreBookUrl = str(re, "bookUrl");
         String bookInfoInit = str(bi, "init");
-        boolean hasSearch = !searchUrl.isEmpty() || !search.bookList().isEmpty() || !search.name().isEmpty();
+        boolean hasSearch = !searchUrl.isEmpty() || !search.bookList().isEmpty()
+                || !search.name().isEmpty() || !exploreUrl.isEmpty();
         if (!hasSearch) return new Parse(null, Reject.NO_SEARCH_RULE);
 
         int type = num(o, "bookSourceType", 0);
-        boolean enabled = o.has("enabled") ? o.get("enabled").getAsBoolean() : true;
+        boolean enabled = o.has("enabled") && o.get("enabled").isJsonPrimitive() ? o.get("enabled").getAsBoolean() : true;
+        boolean enabledExplore = !o.has("enabledExplore") || !o.get("enabledExplore").isJsonPrimitive()
+                || o.get("enabledExplore").getAsBoolean();
         String group = str(o, "bookSourceGroup");
         String header = str(o, "header");
         String jsLib = str(o, "jsLib");
@@ -218,7 +241,8 @@ public final class LegadoSource {
         return new Parse(new LegadoSource(name, url, type, enabled,
                 group, header, jsLib, searchUrl, searchBookUrl, bookInfoInit,
                 concurrentRate, loginUrl, loginUi, loginCheckJs,
-                search, bookInfo, toc, content, raw), Reject.NONE);
+                enabledExplore, exploreUrl, exploreBookUrl,
+                search, explore, bookInfo, toc, content, raw), Reject.NONE);
     }
 
     /** 拼进书架第二行的"出自哪个书源"展示串 */
@@ -281,7 +305,7 @@ public final class LegadoSource {
     public static LegadoSource placeholder(String cacheKey) {
         RuleSet empty = new RuleSet("", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
         return new LegadoSource("（原书源已删除）", "https://removed.invalid/" + cacheKey,
-                0, false, "", "", "", "", "", "", "", "", "", "", empty, empty, empty, empty, "{}");
+                0, false, "", "", "", "", "", "", "", "", "", "", false, "", "", empty, empty, empty, empty, empty, "{}");
     }
 
     /** 一组源合并成一个数组 JSON，供"导出全部书源" */

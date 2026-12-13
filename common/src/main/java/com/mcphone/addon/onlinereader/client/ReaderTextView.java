@@ -2,27 +2,34 @@ package com.mcphone.addon.onlinereader.client;
 
 import com.mcphone.addon.onlinereader.data.OnlineTextLayout;
 import com.mcphone.addon.onlinereader.data.ReaderPrefs;
+import com.mcphone.modernui.api.component.AeroTextField;
 import com.mcphone.modernui.api.i18n.ModernI18n;
+import com.mcphone.modernui.api.input.ModernKeyCodes;
 import com.mcphone.modernui.api.motion.SmoothValue;
 import com.mcphone.modernui.api.render.AeroGraphics;
 import com.mcphone.modernui.api.theme.AeroPalette;
 import com.mcphone.modernui.api.widget.AbstractModernWidget;
 import com.mcphone.modernui.api.widget.ModernWidget;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.IntFunction;
 
 /**
  * 全出血沉浸阅读视图：
  * <ul>
  *   <li>5 套护眼纸张配色（跟随主题 / 羊皮纸 / 护眼绿 / 墨水屏 / 深夜暗）与完整排版偏好</li>
- *   <li>极简页眉（含返回箭标集成位）与极简页脚 + 底部 2px 进度细线</li>
+ *   <li>平板宽屏双页并排阅读模式（自动按宽屏视口分左右两栏并绘制中缝细线，步进 2 页）</li>
+ *   <li>页眉书签指示灯 + 快捷键 {@code B} 切换书签；{@code Ctrl+F} / HUD 启动章内实时查找与高亮跳转</li>
  *   <li>三区触控：左 32% 上页 | 中 36% 呼出浮动 HUD | 右 32% 下页</li>
- *   <li>自适应浮动 HUD：手机 2×2 精致图标按钮 / 平板单行 1×4 工具栏，中英文零省略</li>
+ *   <li>自适应浮动 HUD：手机 4+3 紧凑双行 / 宽屏单行 7 枚工具按钮，中英文零省略</li>
  * </ul>
  */
 final class ReaderTextView extends AbstractModernWidget {
@@ -30,8 +37,14 @@ final class ReaderTextView extends AbstractModernWidget {
     private static final int HEADER_H = 14;
     private static final int FOOTER_H = 12;
     private static final int MAX_TEXT_W = 300;
+    private static final int MAX_SPREAD_W = 460;
+    private static final int SPREAD_GUTTER = 14;
+    private static final int TWO_PAGE_MIN_W = 200;
     private static final int MENU_H_WIDE = 56;
     private static final int MENU_H_NARROW = 74;
+    private static final int SEARCH_BAR_H = 18;
+
+    private static final int GLFW_MOD_SHIFT = 1;
 
     interface HostCallbacks {
         void prevPage();
@@ -46,6 +59,8 @@ final class ReaderTextView extends AbstractModernWidget {
         void refreshChapter();
         void retryChapter();
         void onPageClamped(int clampedPage);
+        boolean isCurrentBookmarked();
+        void toggleBookmark(String excerpt);
     }
 
     private final HostCallbacks callbacks;
@@ -61,9 +76,25 @@ final class ReaderTextView extends AbstractModernWidget {
     private final Widgets.IconBtn nextChapBtn;
     private final Widgets.Btn tocBtn;
     private final Widgets.Btn styleBtn;
+    private final Widgets.Btn searchBtn;
+    private final Widgets.Btn bookmarkBtn;
     private final Widgets.Btn dayNightBtn;
     private final Widgets.Btn sourceBtn;
     private final Widgets.Btn refreshBtn;
+
+    // 章内查找浮动条（覆盖顶栏，不改变正文排版与分页）
+    private boolean searchBarOpen;
+    private final AeroTextField searchField;
+    private final Widgets.IconBtn searchPrevBtn;
+    private final Widgets.IconBtn searchNextBtn;
+    private final Widgets.IconBtn searchCloseBtn;
+    private String searchQuery = "";
+    private List<Integer> matchedLines = List.of();
+    private Set<Integer> matchedLineSet = Set.of();
+    private int activeMatchIdx = -1;
+
+    // 页眉书签点击热区
+    private int bmHitX, bmHitY, bmHitW, bmHitH;
 
     private boolean sliderDragging;
     private float sliderValue;
@@ -87,10 +118,12 @@ final class ReaderTextView extends AbstractModernWidget {
     private boolean failed;
 
     private List<FormattedCharSequence> lines = List.of();
+    private List<String> lineTexts = List.of();
     private int laidOutVersion = -1;
     private int laidOutWidth = -1;
     private int laidOutSpacing = -1;
     private boolean laidOutIndent;
+    private boolean laidOutTwoPage;
     private int lastLineHeight = 9;
 
     ReaderTextView(HostCallbacks callbacks, IntFunction<String> chapterTitleLookup) {
@@ -117,7 +150,7 @@ final class ReaderTextView extends AbstractModernWidget {
                     setMenuOpen(false);
                     callbacks.openToc();
                 }
-        ).style(Widgets.Btn.Style.TONAL).glyph(Glyph.TOC).pad(3);
+        ).style(Widgets.Btn.Style.TONAL).glyph(Glyph.TOC).pad(2);
 
         this.styleBtn = new Widgets.Btn(
                 () -> ModernI18n.tr("mcphoneonlinereader.reader.typography", "排版"),
@@ -125,7 +158,22 @@ final class ReaderTextView extends AbstractModernWidget {
                     setMenuOpen(false);
                     callbacks.openTypography();
                 }
-        ).style(Widgets.Btn.Style.TONAL).glyph(Glyph.TYPE).pad(3);
+        ).style(Widgets.Btn.Style.TONAL).glyph(Glyph.TYPE).pad(2);
+
+        this.searchBtn = new Widgets.Btn(
+                () -> ModernI18n.tr("mcphoneonlinereader.reader.find_short", "查找"),
+                () -> {
+                    setMenuOpen(false);
+                    openSearch();
+                }
+        ).style(Widgets.Btn.Style.TONAL).glyph(Glyph.SEARCH).pad(2);
+
+        this.bookmarkBtn = new Widgets.Btn(
+                () -> callbacks.isCurrentBookmarked()
+                        ? ModernI18n.tr("mcphoneonlinereader.bookmark.saved_short", "已存")
+                        : ModernI18n.tr("mcphoneonlinereader.bookmark.tab", "书签"),
+                () -> callbacks.toggleBookmark(currentExcerpt())
+        ).style(Widgets.Btn.Style.TONAL).glyph(Glyph.CHECK).pad(2);
 
         this.dayNightBtn = new Widgets.Btn(
                 () -> ReaderPrefs.paperTheme().dark
@@ -149,6 +197,15 @@ final class ReaderTextView extends AbstractModernWidget {
                     callbacks.refreshChapter();
                 }
         ).style(Widgets.Btn.Style.TONAL).glyph(Glyph.REFRESH).pad(2);
+
+        this.searchField = new AeroTextField(ModernI18n.tr("mcphoneonlinereader.reader.find_hint", "章内查找…"))
+                .maxLength(40)
+                .clearable(true)
+                .onChanged(this::onSearchQueryChanged)
+                .onSubmit(q -> jumpSearchMatch(1));
+        this.searchPrevBtn = new Widgets.IconBtn(Glyph.CHEV_L, () -> jumpSearchMatch(-1));
+        this.searchNextBtn = new Widgets.IconBtn(Glyph.CHEV_R, () -> jumpSearchMatch(1));
+        this.searchCloseBtn = new Widgets.IconBtn(Glyph.CLOSE, this::closeSearch);
     }
 
     void setShowBackChevron(boolean show) {
@@ -171,12 +228,24 @@ final class ReaderTextView extends AbstractModernWidget {
         this.failed = false;
         this.laidOutVersion = -1;
         this.lines = List.of();
+        this.lineTexts = List.of();
+        this.matchedLines = List.of();
+        this.matchedLineSet = Set.of();
+        this.activeMatchIdx = -1;
         syncSliderToChapter();
     }
 
     void setPage(int page) {
-        this.currentPage = Math.max(0, page);
+        int normalized = Math.max(0, page);
+        if (isTwoPageActive()) {
+            normalized -= (normalized % 2);
+        }
+        this.currentPage = normalized;
         this.jumpToLastOnLayout = false;
+    }
+
+    int currentPage() {
+        return currentPage;
     }
 
     void setStatus(String message, boolean failed) {
@@ -187,6 +256,15 @@ final class ReaderTextView extends AbstractModernWidget {
     void invalidateTypography() {
         this.laidOutVersion = -1;
         this.lines = List.of();
+        this.lineTexts = List.of();
+    }
+
+    boolean isTwoPageActive() {
+        return ReaderPrefs.isTwoPageSpread() && width >= TWO_PAGE_MIN_W;
+    }
+
+    int pageStep() {
+        return isTwoPageActive() ? 2 : 1;
     }
 
     boolean isMenuOpen() {
@@ -208,6 +286,114 @@ final class ReaderTextView extends AbstractModernWidget {
         setMenuOpen(!menuOpen);
     }
 
+    boolean isSearchOpen() {
+        return searchBarOpen;
+    }
+
+    void openSearch() {
+        if (!statusMessage.isEmpty()) return;
+        setMenuOpen(false);
+        searchBarOpen = true;
+        searchField.onFocusChanged(true);
+        layoutSearchBar();
+        if (!searchQuery.isEmpty()) {
+            recomputeSearchMatches(false);
+        }
+    }
+
+    void closeSearch() {
+        searchBarOpen = false;
+        searchField.onFocusChanged(false);
+        matchedLines = List.of();
+        matchedLineSet = Set.of();
+        activeMatchIdx = -1;
+    }
+
+    /** 提取当前页首段可见纯文本作为书签摘录。 */
+    String currentExcerpt() {
+        Font font = Minecraft.getInstance().font;
+        ensureLayout(font);
+        if (lineTexts.isEmpty()) return "";
+        int perPage = linesPerPage(font);
+        int from = Math.max(0, Math.min(lineTexts.size() - 1, currentPage * perPage));
+        int to = Math.min(lineTexts.size(), from + 3);
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < to; i++) {
+            String t = lineTexts.get(i).trim();
+            if (t.isEmpty()) continue;
+            if (!sb.isEmpty()) sb.append(' ');
+            sb.append(t);
+            if (sb.length() >= 48) break;
+        }
+        return sb.toString();
+    }
+
+    private void onSearchQueryChanged(String raw) {
+        searchQuery = raw == null ? "" : raw.trim();
+        recomputeSearchMatches(true);
+    }
+
+    private void recomputeSearchMatches(boolean jumpToFirst) {
+        if (searchQuery.isEmpty() || lineTexts.isEmpty()) {
+            matchedLines = List.of();
+            matchedLineSet = Set.of();
+            activeMatchIdx = -1;
+            return;
+        }
+        String needle = searchQuery.toLowerCase(Locale.ROOT);
+        List<Integer> hits = new ArrayList<>();
+        Set<Integer> hitSet = new HashSet<>();
+        for (int i = 0; i < lineTexts.size(); i++) {
+            if (lineTexts.get(i).toLowerCase(Locale.ROOT).contains(needle)) {
+                hits.add(i);
+                hitSet.add(i);
+            }
+        }
+        matchedLines = hits;
+        matchedLineSet = hitSet;
+        if (hits.isEmpty()) {
+            activeMatchIdx = -1;
+            return;
+        }
+        if (jumpToFirst || activeMatchIdx < 0 || activeMatchIdx >= hits.size()) {
+            // 优先定位到当前页或之后的第一个匹配项，找不到则回到第 0 项
+            Font font = Minecraft.getInstance().font;
+            int curLineStart = currentPage * linesPerPage(font);
+            int picked = 0;
+            for (int i = 0; i < hits.size(); i++) {
+                if (hits.get(i) >= curLineStart) {
+                    picked = i;
+                    break;
+                }
+            }
+            activeMatchIdx = picked;
+            jumpToLine(hits.get(activeMatchIdx));
+        }
+    }
+
+    private void jumpSearchMatch(int delta) {
+        if (matchedLines.isEmpty()) return;
+        if (activeMatchIdx < 0) {
+            activeMatchIdx = 0;
+        } else {
+            activeMatchIdx = (activeMatchIdx + delta + matchedLines.size()) % matchedLines.size();
+        }
+        jumpToLine(matchedLines.get(activeMatchIdx));
+    }
+
+    private void jumpToLine(int lineIndex) {
+        Font font = Minecraft.getInstance().font;
+        int perPage = linesPerPage(font);
+        int targetPage = Math.max(0, lineIndex / Math.max(1, perPage));
+        if (isTwoPageActive()) {
+            targetPage -= (targetPage % 2);
+        }
+        if (targetPage != currentPage) {
+            currentPage = targetPage;
+            callbacks.onPageClamped(currentPage);
+        }
+    }
+
     private void syncSliderToChapter() {
         if (sliderDragging) return;
         this.sliderValue = totalChapters <= 1 ? 0f : (float) chapterIndex / (totalChapters - 1);
@@ -220,10 +406,20 @@ final class ReaderTextView extends AbstractModernWidget {
         return Math.max(1, (lines.size() + perPage - 1) / perPage);
     }
 
-    private int textWidth() {
+    private int totalContentWidth() {
         int padX = ReaderPrefs.horizontalMarginPixels() + 2;
         int inner = Math.max(24, width - padX * 2);
-        return Math.min(inner, MAX_TEXT_W);
+        return isTwoPageActive()
+                ? Math.min(Math.max(80, inner), MAX_SPREAD_W)
+                : Math.min(inner, MAX_TEXT_W);
+    }
+
+    private int columnWidth() {
+        int total = totalContentWidth();
+        if (isTwoPageActive()) {
+            return Math.max(36, (total - SPREAD_GUTTER) / 2);
+        }
+        return total;
     }
 
     private int bodyTopY() {
@@ -243,30 +439,55 @@ final class ReaderTextView extends AbstractModernWidget {
     private void ensureLayout(Font font) {
         if (font == null) return;
         lastLineHeight = font.lineHeight;
-        int tw = textWidth();
+        boolean twoPage = isTwoPageActive();
+        int colW = columnWidth();
         int spacing = ReaderPrefs.lineSpacingPixels();
         boolean indent = ReaderPrefs.isFirstLineIndent();
-        if (laidOutVersion == chapterVersion && laidOutWidth == tw
-                && laidOutSpacing == spacing && laidOutIndent == indent) {
+        if (laidOutVersion == chapterVersion && laidOutWidth == colW
+                && laidOutSpacing == spacing && laidOutIndent == indent
+                && laidOutTwoPage == twoPage) {
             return;
         }
         laidOutVersion = chapterVersion;
-        laidOutWidth = tw;
+        laidOutWidth = colW;
         laidOutSpacing = spacing;
         laidOutIndent = indent;
+        laidOutTwoPage = twoPage;
 
         String prepared = indent ? applyFirstLineIndent(chapterText) : chapterText;
-        lines = OnlineTextLayout.layout(prepared, font, tw);
+        lines = OnlineTextLayout.layout(prepared, font, colW);
+        List<String> plains = new ArrayList<>(lines.size());
+        for (FormattedCharSequence seq : lines) {
+            plains.add(extractPlainText(seq));
+        }
+        lineTexts = plains;
+
         int perPage = linesPerPage(font);
         int pages = Math.max(1, (lines.size() + perPage - 1) / perPage);
         int nextPage = jumpToLastOnLayout
                 ? Math.max(0, pages - 1)
                 : Math.max(0, Math.min(currentPage, pages - 1));
+        if (twoPage) {
+            nextPage -= (nextPage % 2);
+        }
         jumpToLastOnLayout = false;
         if (nextPage != currentPage) {
             currentPage = nextPage;
             callbacks.onPageClamped(currentPage);
         }
+        if (searchBarOpen && !searchQuery.isEmpty()) {
+            recomputeSearchMatches(false);
+        }
+    }
+
+    private static String extractPlainText(FormattedCharSequence seq) {
+        if (seq == null || seq == FormattedCharSequence.EMPTY) return "";
+        StringBuilder sb = new StringBuilder();
+        seq.accept((idx, style, codePoint) -> {
+            sb.appendCodePoint(codePoint);
+            return true;
+        });
+        return sb.toString();
     }
 
     private static String applyFirstLineIndent(String raw) {
@@ -295,10 +516,33 @@ final class ReaderTextView extends AbstractModernWidget {
         int bw = Math.min(width - 16, Math.max(48, retryButton.prefW() + 8));
         retryButton.layout(x + (width - bw) / 2, y + height / 2 + 8, bw, Widgets.BTN_H);
         layoutMenuAt(currentMenuTopY());
+        layoutSearchBar();
+    }
+
+    private void layoutSearchBar() {
+        int barX = x + 3;
+        int barY = y + 1;
+        int barW = Math.max(40, width - 6);
+        int btnS = 14;
+        int right = barX + barW - 2;
+        searchCloseBtn.layout(right - btnS, barY + 2, btnS, btnS);
+        right = searchCloseBtn.x() - 1;
+        searchNextBtn.layout(right - btnS, barY + 2, btnS, btnS);
+        right = searchNextBtn.x() - 1;
+        searchPrevBtn.layout(right - btnS, barY + 2, btnS, btnS);
+        int counterW = searchQuery.isEmpty() ? 0 : (Ui.tw(searchCounterText()) + 6);
+        int fieldW = Math.max(24, searchPrevBtn.x() - (barX + 2) - counterW - 2);
+        searchField.layout(barX + 2, barY + 1, fieldW, 16);
+    }
+
+    private String searchCounterText() {
+        if (searchQuery.isEmpty()) return "";
+        if (matchedLines.isEmpty()) return "0/0";
+        return (activeMatchIdx + 1) + "/" + matchedLines.size();
     }
 
     private boolean isNarrowMenu() {
-        return width < 148;
+        return width < 236;
     }
 
     private int activeMenuHeight() {
@@ -329,39 +573,48 @@ final class ReaderTextView extends AbstractModernWidget {
         int toolsY = topY + 37;
         int gap = 3;
         if (isNarrowMenu()) {
-            // 窄屏手机：首行 2 枚（目录/排版，带图标），次行 3 枚（日夜/换源/刷新，纯文本紧凑零省略）
-            int halfW = Math.max(20, (mw - gap) / 2);
-            int rightW = Math.max(20, mw - halfW - gap);
-            tocBtn.glyph(halfW >= 44 ? Glyph.TOC : null).pad(2);
-            styleBtn.glyph(rightW >= 44 ? Glyph.TYPE : null).pad(2);
-            tocBtn.layout(mx, toolsY, halfW, Widgets.BTN_H);
-            styleBtn.layout(mx + halfW + gap, toolsY, rightW, Widgets.BTN_H);
+            // 手机 & 中等宽度平板：首行 4 枚（目录 / 排版 / 查找 / 书签），次行 3 枚（日夜 / 换源 / 刷新）
+            int qW = Math.max(18, (mw - gap * 3) / 4);
+            int qLast = Math.max(18, mw - (qW + gap) * 3);
+            boolean g1 = qW >= 44;
+            tocBtn.glyph(g1 ? Glyph.TOC : null).pad(2);
+            styleBtn.glyph(g1 ? Glyph.TYPE : null).pad(2);
+            searchBtn.glyph(g1 ? Glyph.SEARCH : null).pad(2);
+            bookmarkBtn.glyph(g1 ? Glyph.CHECK : null).pad(2);
+            tocBtn.layout(mx, toolsY, qW, Widgets.BTN_H);
+            styleBtn.layout(mx + (qW + gap), toolsY, qW, Widgets.BTN_H);
+            searchBtn.layout(mx + (qW + gap) * 2, toolsY, qW, Widgets.BTN_H);
+            bookmarkBtn.layout(mx + (qW + gap) * 3, toolsY, qLast, Widgets.BTN_H);
 
             int row2Y = toolsY + Widgets.BTN_H + gap;
             int thirdW = Math.max(20, (mw - gap * 2) / 3);
             int thirdLast = Math.max(20, mw - (thirdW + gap) * 2);
-            boolean showRow2Glyph = thirdW >= 46;
-            dayNightBtn.glyph(showRow2Glyph ? Glyph.CONTRAST : null).pad(2);
-            sourceBtn.glyph(showRow2Glyph ? Glyph.GLOBE : null).pad(2);
-            refreshBtn.glyph(showRow2Glyph ? Glyph.REFRESH : null).pad(2);
+            boolean g2 = thirdW >= 46;
+            dayNightBtn.glyph(g2 ? Glyph.CONTRAST : null).pad(2);
+            sourceBtn.glyph(g2 ? Glyph.GLOBE : null).pad(2);
+            refreshBtn.glyph(g2 ? Glyph.REFRESH : null).pad(2);
             dayNightBtn.layout(mx, row2Y, thirdW, Widgets.BTN_H);
             sourceBtn.layout(mx + thirdW + gap, row2Y, thirdW, Widgets.BTN_H);
             refreshBtn.layout(mx + (thirdW + gap) * 2, row2Y, thirdLast, Widgets.BTN_H);
         } else {
-            // 平板单行 5 枚（180px 下每格 31px 纯文本零省略；250px+ 自动附加图标）
-            int cellW = Math.max(22, (mw - gap * 4) / 5);
-            int lastW = Math.max(22, mw - (cellW + gap) * 4);
-            boolean showGlyph = cellW >= 48;
+            // 宽屏单行 7 枚工具按钮
+            int cellW = Math.max(22, (mw - gap * 6) / 7);
+            int lastW = Math.max(22, mw - (cellW + gap) * 6);
+            boolean showGlyph = cellW >= 46;
             tocBtn.glyph(showGlyph ? Glyph.TOC : null).pad(2);
             styleBtn.glyph(showGlyph ? Glyph.TYPE : null).pad(2);
+            searchBtn.glyph(showGlyph ? Glyph.SEARCH : null).pad(2);
+            bookmarkBtn.glyph(showGlyph ? Glyph.CHECK : null).pad(2);
             dayNightBtn.glyph(showGlyph ? Glyph.CONTRAST : null).pad(2);
             sourceBtn.glyph(showGlyph ? Glyph.GLOBE : null).pad(2);
             refreshBtn.glyph(showGlyph ? Glyph.REFRESH : null).pad(2);
             tocBtn.layout(mx, toolsY, cellW, Widgets.BTN_H);
             styleBtn.layout(mx + (cellW + gap), toolsY, cellW, Widgets.BTN_H);
-            dayNightBtn.layout(mx + (cellW + gap) * 2, toolsY, cellW, Widgets.BTN_H);
-            sourceBtn.layout(mx + (cellW + gap) * 3, toolsY, cellW, Widgets.BTN_H);
-            refreshBtn.layout(mx + (cellW + gap) * 4, toolsY, lastW, Widgets.BTN_H);
+            searchBtn.layout(mx + (cellW + gap) * 2, toolsY, cellW, Widgets.BTN_H);
+            bookmarkBtn.layout(mx + (cellW + gap) * 3, toolsY, cellW, Widgets.BTN_H);
+            dayNightBtn.layout(mx + (cellW + gap) * 4, toolsY, cellW, Widgets.BTN_H);
+            sourceBtn.layout(mx + (cellW + gap) * 5, toolsY, cellW, Widgets.BTN_H);
+            refreshBtn.layout(mx + (cellW + gap) * 6, toolsY, lastW, Widgets.BTN_H);
         }
     }
 
@@ -388,28 +641,51 @@ final class ReaderTextView extends AbstractModernWidget {
         // 全出血纸张底幕
         Ui.rect(g, x, y, width, height, paperBg);
 
-        int tw = textWidth();
-        int tx = x + (width - tw) / 2;
+        boolean twoPage = isTwoPageActive();
+        int totalW = totalContentWidth();
+        int colW = columnWidth();
+        int tx = x + (width - totalW) / 2;
         int topY = bodyTopY();
         int botY = bodyBottomY();
 
-        // 1. 极简页眉
+        // 1. 极简页眉（含可点击书签状态标识）
         String chapName = chapterTitleLookup.apply(chapterIndex);
         int totalPages = statusMessage.isEmpty() ? Math.max(1, pageCount(font)) : 1;
-        float bookFrac = (chapterIndex + Math.min(1f, (currentPage + 1f) / totalPages)) / Math.max(1, totalChapters);
+        int shownLastPage = twoPage ? Math.min(totalPages, currentPage + 2) : (currentPage + 1);
+        float bookFrac = (chapterIndex + Math.min(1f, shownLastPage / (float) totalPages)) / Math.max(1, totalChapters);
         String pctLabel = String.format(Locale.ROOT, "%.0f%%", Math.max(0f, Math.min(100f, bookFrac * 100f)));
         int pctW = font.width(pctLabel);
         int hdrY = y + 3;
 
-        int chapStartX = tx;
-        if (showBackChevron) {
-            boolean backHov = !menuOpen && g.hovered(x, y, 18, HEADER_H + 2);
-            Glyph.BACK.draw(g, x + 5, y + 3, backHov ? textColor : subtleColor);
-            chapStartX = Math.max(tx, x + 17);
+        bmHitW = 0;
+        if (!searchBarOpen) {
+            int chapStartX = tx;
+            if (showBackChevron) {
+                boolean backHov = !menuOpen && g.hovered(x, y, 18, HEADER_H + 2);
+                Glyph.BACK.draw(g, x + 5, y + 3, backHov ? textColor : subtleColor);
+                chapStartX = Math.max(tx, x + 17);
+            }
+            // 右侧：[百分比] + [书签小标签]
+            boolean bookmarked = statusMessage.isEmpty() && callbacks.isCurrentBookmarked();
+            int bmW = 9;
+            int bmX = tx + totalW - bmW;
+            int bmY = y + 2;
+            boolean bmHov = !menuOpen && statusMessage.isEmpty() && g.hovered(bmX - 2, bmY - 1, bmW + 4, 12);
+            if (statusMessage.isEmpty()) {
+                int ribbonColor = bookmarked
+                        ? p.accentColor()
+                        : (bmHov ? textColor : AeroPalette.withAlpha(subtleColor, 0x70));
+                drawBookmarkRibbon(g, bmX + 2, bmY + 1, ribbonColor, bookmarked);
+                bmHitX = bmX - 2;
+                bmHitY = bmY - 1;
+                bmHitW = bmW + 4;
+                bmHitH = 12;
+            }
+            int pctRight = statusMessage.isEmpty() ? (bmX - 3) : (tx + totalW);
+            Ui.text(g, pctLabel, pctRight - pctW, hdrY, subtleColor);
+            Ui.text(g, g.ellipsize(chapName, Math.max(12, pctRight - pctW - 5 - chapStartX)), chapStartX, hdrY, subtleColor);
+            Ui.hline(g, tx, y + HEADER_H, totalW, AeroPalette.withAlpha(textColor, 0x18));
         }
-        Ui.text(g, pctLabel, tx + tw - pctW, hdrY, subtleColor);
-        Ui.text(g, g.ellipsize(chapName, Math.max(12, tx + tw - pctW - 5 - chapStartX)), chapStartX, hdrY, subtleColor);
-        Ui.hline(g, tx, y + HEADER_H, tw, AeroPalette.withAlpha(textColor, 0x18));
 
         // 2. 正文 / 加载 / 错误态
         if (!statusMessage.isEmpty()) {
@@ -417,7 +693,7 @@ final class ReaderTextView extends AbstractModernWidget {
                 if (!failed) {
                     Ui.loadingDots(g, x + width / 2, y + height / 2 - 12, p.accentColor());
                 }
-                List<FormattedCharSequence> wrapped = font.split(Component.literal(statusMessage), Math.max(24, tw));
+                List<FormattedCharSequence> wrapped = font.split(Component.literal(statusMessage), Math.max(24, totalW));
                 int blockH = wrapped.size() * (font.lineHeight + 2);
                 int sy = failed
                         ? Math.max(topY + 4, y + height / 2 - blockH - 4)
@@ -435,30 +711,64 @@ final class ReaderTextView extends AbstractModernWidget {
             int lineH = font.lineHeight + ReaderPrefs.lineSpacingPixels();
             int perPage = linesPerPage(font);
             int pages = Math.max(1, (lines.size() + perPage - 1) / perPage);
-            if (currentPage >= pages) currentPage = pages - 1;
+            if (currentPage >= pages) currentPage = Math.max(0, pages - 1);
+            if (twoPage) currentPage -= (currentPage % 2);
 
-            int from = currentPage * perPage;
-            int to = Math.min(lines.size(), from + perPage);
-            g.clipped(tx - 1, topY - 1, tw + 2, Math.max(1, botY - topY + 2), () -> {
-                int dy = topY;
-                for (int i = from; i < to; i++) {
-                    g.raw().text(font, lines.get(i), tx, dy, textColor, false);
-                    dy += lineH;
+            int activeMatchLine = (activeMatchIdx >= 0 && activeMatchIdx < matchedLines.size())
+                    ? matchedLines.get(activeMatchIdx) : -1;
+
+            if (twoPage) {
+                int leftX = tx;
+                int rightX = tx + colW + SPREAD_GUTTER;
+                int divX = tx + colW + SPREAD_GUTTER / 2;
+                Ui.rect(g, divX, topY + 2, 1, Math.max(0, botY - topY - 4), AeroPalette.withAlpha(textColor, 0x18));
+
+                renderPageColumn(g, font, leftX, topY, colW, botY, currentPage, perPage, lineH, textColor, p, activeMatchLine);
+                if (currentPage + 1 < pages) {
+                    renderPageColumn(g, font, rightX, topY, colW, botY, currentPage + 1, perPage, lineH, textColor, p, activeMatchLine);
                 }
-            });
+            } else {
+                renderPageColumn(g, font, tx, topY, colW, botY, currentPage, perPage, lineH, textColor, p, activeMatchLine);
+            }
         }
 
         // 3. 极简页脚 + 底部细进度丝带
-        String pageLabel = (currentPage + 1) + "/" + totalPages;
+        String pageLabel;
+        if (twoPage && currentPage + 1 < totalPages) {
+            pageLabel = (currentPage + 1) + "-" + (currentPage + 2) + "/" + totalPages;
+        } else {
+            pageLabel = (currentPage + 1) + "/" + totalPages;
+        }
         int pageW = font.width(pageLabel);
         int ftrY = y + height - FOOTER_H;
-        Ui.text(g, pageLabel, tx + tw - pageW, ftrY, subtleColor);
-        Ui.text(g, g.ellipsize(bookTitle, Math.max(12, tw - pageW - 5)), tx, ftrY, subtleColor);
-        Ui.progress(g, tx, y + height - 2, tw, 1, bookFrac,
+        Ui.text(g, pageLabel, tx + totalW - pageW, ftrY, subtleColor);
+        Ui.text(g, g.ellipsize(bookTitle, Math.max(12, totalW - pageW - 5)), tx, ftrY, subtleColor);
+        Ui.progress(g, tx, y + height - 2, totalW, 1, bookFrac,
                 AeroPalette.withAlpha(p.accentColor(), 0xB8),
                 AeroPalette.withAlpha(textColor, 0x18));
 
-        // 4. 呼出式浮动阅读 HUD
+        // 4. 章内查找浮动条（覆盖顶栏区域）
+        if (searchBarOpen) {
+            layoutSearchBar();
+            int barX = x + 3;
+            int barY = y + 1;
+            int barW = Math.max(40, width - 6);
+            g.fillRounded(barX, barY, barW, SEARCH_BAR_H, 6, Ui.sheetBg(p));
+            g.drawRoundedOutline(barX, barY, barW, SEARCH_BAR_H, 6, AeroPalette.withAlpha(p.accentColor(), 0x66));
+            searchField.render(g);
+            if (!searchQuery.isEmpty()) {
+                String cnt = searchCounterText();
+                int cw = Ui.tw(cnt);
+                int cx = searchPrevBtn.x() - cw - 3;
+                int cCol = matchedLines.isEmpty() ? Ui.danger(p) : p.accentColor();
+                Ui.text(g, cnt, cx, barY + (SEARCH_BAR_H - Ui.LINE_H) / 2, cCol);
+            }
+            searchPrevBtn.render(g);
+            searchNextBtn.render(g);
+            searchCloseBtn.render(g);
+        }
+
+        // 5. 呼出式浮动阅读 HUD
         float anim = menuAnim.update(g.deltaSeconds());
         if (anim > 0.02f) {
             int top = currentMenuTopY();
@@ -484,10 +794,50 @@ final class ReaderTextView extends AbstractModernWidget {
                 nextChapBtn.render(g);
                 tocBtn.render(g);
                 styleBtn.render(g);
+                searchBtn.render(g);
+                bookmarkBtn.render(g);
                 dayNightBtn.render(g);
                 sourceBtn.render(g);
                 refreshBtn.render(g);
             });
+        }
+    }
+
+    private void renderPageColumn(AeroGraphics g, Font font, int colX, int topY, int colW, int botY,
+                                  int pageIdx, int perPage, int lineH, int textColor,
+                                  AeroPalette p, int activeMatchLine) {
+        int from = pageIdx * perPage;
+        if (from >= lines.size()) return;
+        int to = Math.min(lines.size(), from + perPage);
+        g.clipped(colX - 2, topY - 1, colW + 4, Math.max(1, botY - topY + 2), () -> {
+            int dy = topY;
+            for (int i = from; i < to; i++) {
+                if (searchBarOpen && matchedLineSet.contains(i)) {
+                    boolean active = (i == activeMatchLine);
+                    int hl = AeroPalette.withAlpha(p.accentColor(), active ? 0x42 : 0x20);
+                    g.fillRounded(colX - 2, dy - 1, colW + 4, font.lineHeight + 2, 2, hl);
+                    if (active) {
+                        Ui.rect(g, colX - 2, dy - 1, 2, font.lineHeight + 2, p.accentColor());
+                    }
+                }
+                g.raw().text(font, lines.get(i), colX, dy, textColor, false);
+                dy += lineH;
+            }
+        });
+    }
+
+    private static void drawBookmarkRibbon(AeroGraphics g, int rx, int ry, int color, boolean filled) {
+        if (filled) {
+            Ui.rect(g, rx, ry, 5, 7, color);
+            Ui.rect(g, rx, ry + 7, 2, 2, color);
+            Ui.rect(g, rx + 3, ry + 7, 2, 2, color);
+        } else {
+            Ui.rect(g, rx, ry, 5, 1, color);
+            Ui.rect(g, rx, ry, 1, 8, color);
+            Ui.rect(g, rx + 4, ry, 1, 8, color);
+            Ui.rect(g, rx + 1, ry + 7, 1, 1, color);
+            Ui.rect(g, rx + 3, ry + 7, 1, 1, color);
+            Ui.rect(g, rx + 2, ry + 6, 1, 1, color);
         }
     }
 
@@ -518,9 +868,26 @@ final class ReaderTextView extends AbstractModernWidget {
     }
 
     @Override
+    public void tick() {
+        if (searchBarOpen) {
+            searchField.tick();
+        }
+    }
+
+    @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (!visible || !enabled || button != ModernWidget.BUTTON_LEFT || !contains(mouseX, mouseY)) {
             return false;
+        }
+        if (searchBarOpen && mouseY <= y + SEARCH_BAR_H + 2) {
+            if (searchCloseBtn.contains(mouseX, mouseY) && searchCloseBtn.mouseClicked(mouseX, mouseY, button)) return true;
+            if (searchNextBtn.contains(mouseX, mouseY) && searchNextBtn.mouseClicked(mouseX, mouseY, button)) return true;
+            if (searchPrevBtn.contains(mouseX, mouseY) && searchPrevBtn.mouseClicked(mouseX, mouseY, button)) return true;
+            if (TabPage.clickField(searchField, mouseX, mouseY, button)) return true;
+            return true;
+        }
+        if (searchBarOpen) {
+            searchField.onFocusChanged(false);
         }
         if (menuOpen) {
             if (mouseY >= menuTopY) {
@@ -534,12 +901,21 @@ final class ReaderTextView extends AbstractModernWidget {
                 }
                 if (tocBtn.contains(mouseX, mouseY) && tocBtn.mouseClicked(mouseX, mouseY, button)) return true;
                 if (styleBtn.contains(mouseX, mouseY) && styleBtn.mouseClicked(mouseX, mouseY, button)) return true;
+                if (searchBtn.contains(mouseX, mouseY) && searchBtn.mouseClicked(mouseX, mouseY, button)) return true;
+                if (bookmarkBtn.contains(mouseX, mouseY) && bookmarkBtn.mouseClicked(mouseX, mouseY, button)) return true;
                 if (dayNightBtn.contains(mouseX, mouseY) && dayNightBtn.mouseClicked(mouseX, mouseY, button)) return true;
                 if (sourceBtn.contains(mouseX, mouseY) && sourceBtn.mouseClicked(mouseX, mouseY, button)) return true;
                 if (refreshBtn.contains(mouseX, mouseY) && refreshBtn.mouseClicked(mouseX, mouseY, button)) return true;
                 return true;
             }
             setMenuOpen(false);
+            return true;
+        }
+
+        if (!searchBarOpen && bmHitW > 0
+                && mouseX >= bmHitX && mouseX < bmHitX + bmHitW
+                && mouseY >= bmHitY && mouseY < bmHitY + bmHitH) {
+            callbacks.toggleBookmark(currentExcerpt());
             return true;
         }
 
@@ -591,10 +967,15 @@ final class ReaderTextView extends AbstractModernWidget {
         r |= nextChapBtn.mouseReleased(mouseX, mouseY, button);
         r |= tocBtn.mouseReleased(mouseX, mouseY, button);
         r |= styleBtn.mouseReleased(mouseX, mouseY, button);
+        r |= searchBtn.mouseReleased(mouseX, mouseY, button);
+        r |= bookmarkBtn.mouseReleased(mouseX, mouseY, button);
         r |= dayNightBtn.mouseReleased(mouseX, mouseY, button);
         r |= sourceBtn.mouseReleased(mouseX, mouseY, button);
         r |= refreshBtn.mouseReleased(mouseX, mouseY, button);
         r |= retryButton.mouseReleased(mouseX, mouseY, button);
+        r |= searchPrevBtn.mouseReleased(mouseX, mouseY, button);
+        r |= searchNextBtn.mouseReleased(mouseX, mouseY, button);
+        r |= searchCloseBtn.mouseReleased(mouseX, mouseY, button);
         return r;
     }
 
@@ -608,6 +989,33 @@ final class ReaderTextView extends AbstractModernWidget {
     }
 
     @Override
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (!searchBarOpen) return false;
+        if (ModernKeyCodes.isEscape(keyCode, scanCode)) {
+            closeSearch();
+            return true;
+        }
+        if (ModernKeyCodes.isEnter(keyCode, scanCode)) {
+            jumpSearchMatch((modifiers & GLFW_MOD_SHIFT) != 0 ? -1 : 1);
+            return true;
+        }
+        if (searchField.capturesKeyboard()) {
+            return searchField.keyPressed(keyCode, scanCode, modifiers);
+        }
+        return false;
+    }
+
+    @Override
+    public boolean charTyped(int codePoint, int modifiers) {
+        return searchBarOpen && searchField.capturesKeyboard() && searchField.charTyped(codePoint, modifiers);
+    }
+
+    @Override
+    public boolean capturesKeyboard() {
+        return searchBarOpen && searchField.capturesKeyboard();
+    }
+
+    @Override
     public void onInputCancelled() {
         sliderDragging = false;
         previewChapter = -1;
@@ -616,8 +1024,14 @@ final class ReaderTextView extends AbstractModernWidget {
         nextChapBtn.onInputCancelled();
         tocBtn.onInputCancelled();
         styleBtn.onInputCancelled();
+        searchBtn.onInputCancelled();
+        bookmarkBtn.onInputCancelled();
         dayNightBtn.onInputCancelled();
         sourceBtn.onInputCancelled();
         refreshBtn.onInputCancelled();
+        searchField.onInputCancelled();
+        searchPrevBtn.onInputCancelled();
+        searchNextBtn.onInputCancelled();
+        searchCloseBtn.onInputCancelled();
     }
 }

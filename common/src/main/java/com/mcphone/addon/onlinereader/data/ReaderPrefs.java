@@ -51,12 +51,19 @@ public final class ReaderPrefs {
     }
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static Path customPrefsFile;
     private static State state;
 
     private ReaderPrefs() {}
 
+    /** 供单元测试隔离配置路径。 */
+    public static void configureStorage(Path file) {
+        customPrefsFile = file;
+        state = null;
+    }
+
     private static Path prefsFile() {
-        return AppPaths.root().resolve("reader-prefs.json");
+        return customPrefsFile != null ? customPrefsFile : AppPaths.root().resolve("reader-prefs.json");
     }
 
     private static State load() {
@@ -181,6 +188,18 @@ public final class ReaderPrefs {
         save();
     }
 
+    /** 平板双页并排阅读模式（宽屏自动分左/右两栏，翻页步进 2 页；窄屏自动回退单页）。 */
+    public static boolean isTwoPageSpread() {
+        return load().twoPageSpread;
+    }
+
+    public static void setTwoPageSpread(boolean spread) {
+        State s = load();
+        if (s.twoPageSpread == spread) return;
+        s.twoPageSpread = spread;
+        save();
+    }
+
     /** 宽容证书模式：开启后允许抓取过期或自签名 SSL 证书的小说站（默认关闭）。 */
     public static boolean isLenientTls() {
         return load().lenientTls;
@@ -201,6 +220,7 @@ public final class ReaderPrefs {
         int lineSpacingTier = 1;
         int marginTier = 1;
         boolean firstLineIndent = true;
+        boolean twoPageSpread = false;
         boolean lenientTls = false;
 
         void sanitize() {

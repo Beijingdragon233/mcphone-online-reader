@@ -256,19 +256,33 @@ public final class OnlineSearch {
     /** 单源搜索：解析 JS/模板 URL → 合并请求头 → 抓取 → 解析 HTML/JSON/JS 结果。 */
     public static List<Hit> searchOne(LegadoSource src, String keyword, int page) throws Exception {
         String template = src.searchUrl().isEmpty() ? src.url() + "/search.html?keyword={{key}}" : src.searchUrl().trim();
+        return fetchBookList(src, template, src.search(), src.searchBookUrl(), keyword, page, SEARCH_TIMEOUT_MS);
+    }
+
+    /**
+     * 通用书单抓取管线（供搜索 {@code ruleSearch} 与发现书城 {@code ruleExplore} 共同复用）：
+     * 支持 @js:/&lt;js&gt;/模板 URL、UrlOption、请求头合并、data: URI、限流与 HTML/JSON/JS 解析。
+     */
+    public static List<Hit> fetchBookList(LegadoSource src, String rawTemplate,
+                                          LegadoSource.RuleSet ruleSet, String bookUrlRule,
+                                          String keyword, int page, int timeoutMs) throws Exception {
+        if (src == null || rawTemplate == null || rawTemplate.isBlank()) {
+            return List.of();
+        }
+        String template = rawTemplate.trim();
         int pageNum = Math.max(1, page + 1);
         LegadoJsRuntime.EvalContext jsCtx = buildJsContext(src, src.url(), keyword, pageNum);
 
-        // 1. 若 searchUrl 本身含 @js: / <js> / 复杂 {{...}} 表达式，交由 JS 沙箱展开
+        // 1. 若地址模板本身含 @js: / <js> / 复杂 {{...}} 表达式，交由 JS 沙箱展开
         if (template.contains("@js:") || template.contains("<js>")) {
-            template = evalSearchUrlJs(template, keyword, pageNum, jsCtx);
+            template = evalUrlJs(template, keyword, pageNum, jsCtx);
             if (template == null || template.isBlank()) {
-                throw new java.io.IOException("JS 搜索地址规则返回为空");
+                throw new java.io.IOException("JS 地址规则返回为空");
             }
         } else if (hasComplexTemplate(template)) {
             template = LegadoJsRuntime.evalTemplate(template, keyword == null ? "" : keyword, jsCtx);
             if (template == null || template.isBlank()) {
-                throw new java.io.IOException("JS 模板搜索地址返回为空");
+                throw new java.io.IOException("JS 模板地址返回为空");
             }
         }
 
@@ -288,15 +302,15 @@ public final class OnlineSearch {
             }
         }
 
-        // 合并书源顶层 header
+        // 合并书源顶层 header 与登录态请求头
         options = mergeSourceHeaders(src, options, jsCtx);
 
         String expanded = expandWithCharset(urlPart, keyword, pageNum, keyCharset).trim();
 
-        // 3. 支持 Legado 合成 data: URI 搜索地址（如 data:;base64,...，真正请求在 bookList JS 中）
+        // 3. 支持 Legado 合成 data: URI 地址（如 data:;base64,...，真正请求在 bookList JS 中）
         if (expanded.toLowerCase(Locale.ROOT).startsWith("data:")) {
             String decodedBody = decodeDataUri(expanded);
-            return parseSearchResponse(src, decodedBody, cleanBaseUrl(src.url()), keyword, pageNum);
+            return parseBookListResponse(src, ruleSet, bookUrlRule, decodedBody, cleanBaseUrl(src.url()), keyword, pageNum);
         }
 
         String baseForResolve = cleanBaseUrl(src.url());
@@ -308,14 +322,14 @@ public final class OnlineSearch {
         }
 
         SourceRateLimiter.acquire(src.sourceKey(), src.concurrentRate(), 1_500L);
-        OnlineHttpClient.Response resp = OnlineHttpClient.fetch(url, options, SEARCH_TIMEOUT_MS);
+        OnlineHttpClient.Response resp = OnlineHttpClient.fetch(url, options, Math.max(2_000, timeoutMs));
         if (resp.status() >= 400) {
             throw new SourceDiagnostics.HttpStatusException(resp.status(), resp.url());
         }
         if (resp.body() == null || resp.body().isBlank()) {
             throw new java.io.IOException("站点返回空响应");
         }
-        return parseSearchResponse(src, resp.body(), resp.url(), keyword, pageNum);
+        return parseBookListResponse(src, ruleSet, bookUrlRule, resp.body(), resp.url(), keyword, pageNum);
     }
 
     private static String cleanBaseUrl(String rawUrl) {
@@ -350,12 +364,20 @@ public final class OnlineSearch {
      */
     public static List<Hit> parseSearchResponse(LegadoSource src, String body, String baseUrl,
                                                 String keyword, int pageNum) {
-        if (src == null || body == null || body.isBlank()) return List.of();
+        if (src == null) return List.of();
+        return parseBookListResponse(src, src.search(), src.searchBookUrl(), body, baseUrl, keyword, pageNum);
+    }
+
+    /**
+     * 通用书单响应解析（同时支持搜索与发现书城）。
+     */
+    public static List<Hit> parseBookListResponse(LegadoSource src, LegadoSource.RuleSet r, String bookUrlRule,
+                                                  String body, String baseUrl, String keyword, int pageNum) {
+        if (src == null || r == null || body == null || body.isBlank()) return List.of();
         String url = (baseUrl == null || baseUrl.isBlank()) ? src.url() : baseUrl;
-        LegadoSource.RuleSet r = src.search();
         String listRule = r.bookList().isEmpty() ? "class.result-list.0@tag.a" : r.bookList();
 
-        boolean needsJs = needsJsEvaluation(src, r, listRule);
+        boolean needsJs = needsJsEvaluation(src, r, bookUrlRule, listRule);
         LegadoJsRuntime.EvalContext jsCtx = needsJs ? buildJsContext(src, url, keyword, pageNum) : null;
         RuleEngine.Page doc = looksLikeJson(body)
                 ? RuleEngine.Page.ofJson(body, url)
@@ -366,16 +388,16 @@ public final class OnlineSearch {
 
         List<Hit> out = new ArrayList<>();
         for (Object item : items) {
-            Hit hit = extractHit(src, r, item, url, jsCtx);
+            Hit hit = extractHit(src, r, bookUrlRule, item, url, jsCtx);
             if (hit != null) {
                 out.add(hit);
-                if (out.size() >= 30) break;
+                if (out.size() >= 40) break;
             }
         }
         return out;
     }
 
-    private static Hit extractHit(LegadoSource src, LegadoSource.RuleSet r, Object item,
+    private static Hit extractHit(LegadoSource src, LegadoSource.RuleSet r, String bookUrlRule, Object item,
                                   String baseUrl, LegadoJsRuntime.EvalContext jsCtx) {
         RuleEngine.Page scope;
         JsonObject itemJson = null;
@@ -414,10 +436,10 @@ public final class OnlineSearch {
         String wordCount = evalItemField(scope, itemJson, r.wordCount(), jsCtx, "wordCount", "words");
         String lastChapter = evalItemField(scope, itemJson, r.lastChapter(), jsCtx, "lastChapter", "latestChapter");
 
-        // 优先使用 ruleSearch.bookUrl，空或无效时再回退条目内首个链接
+        // 优先使用规则声明的 bookUrl，空或无效时再回退条目内首个链接
         String detail = "";
-        if (!src.searchBookUrl().isBlank()) {
-            detail = evalItemField(scope, itemJson, src.searchBookUrl(), jsCtx);
+        if (bookUrlRule != null && !bookUrlRule.isBlank()) {
+            detail = evalItemField(scope, itemJson, bookUrlRule, jsCtx);
             if (!detail.isBlank()) {
                 detail = normalizeSingleBookUrl(baseUrl, detail);
             }
@@ -503,7 +525,7 @@ public final class OnlineSearch {
         return false;
     }
 
-    private static boolean needsJsEvaluation(LegadoSource src, LegadoSource.RuleSet r, String listRule) {
+    private static boolean needsJsEvaluation(LegadoSource src, LegadoSource.RuleSet r, String bookUrlRule, String listRule) {
         if (!LegadoJsRuntime.isAvailable()) return false;
         return hasJsMarker(listRule)
                 || hasJsMarker(r.name())
@@ -513,7 +535,7 @@ public final class OnlineSearch {
                 || hasJsMarker(r.wordCount())
                 || hasJsMarker(r.lastChapter())
                 || hasJsMarker(r.coverUrl())
-                || hasJsMarker(src.searchBookUrl())
+                || hasJsMarker(bookUrlRule)
                 || !src.jsLib().isBlank();
     }
 
@@ -530,8 +552,8 @@ public final class OnlineSearch {
         return stripped.contains("{{");
     }
 
-    private static LegadoJsRuntime.EvalContext buildJsContext(LegadoSource src, String baseUrl,
-                                                              String keyword, int pageNum) {
+    public static LegadoJsRuntime.EvalContext buildJsContext(LegadoSource src, String baseUrl,
+                                                             String keyword, int pageNum) {
         Map<String, String> vars = new LinkedHashMap<>();
         vars.put("key", keyword == null ? "" : keyword);
         vars.put("page", String.valueOf(Math.max(1, pageNum)));
@@ -551,8 +573,8 @@ public final class OnlineSearch {
         );
     }
 
-    private static String evalSearchUrlJs(String template, String keyword, int pageNum,
-                                          LegadoJsRuntime.EvalContext jsCtx) {
+    public static String evalUrlJs(String template, String keyword, int pageNum,
+                                   LegadoJsRuntime.EvalContext jsCtx) {
         if (!LegadoJsRuntime.isAvailable()) return "";
         String t = template.trim();
         int atJs = t.indexOf("@js:");
@@ -617,7 +639,7 @@ public final class OnlineSearch {
         if (!src.header().isBlank()) {
             String rawHeader = src.header().trim();
             if ((rawHeader.startsWith("@js:") || rawHeader.contains("<js>")) && LegadoJsRuntime.isAvailable()) {
-                rawHeader = evalSearchUrlJs(rawHeader, "", 1, jsCtx);
+                rawHeader = evalUrlJs(rawHeader, "", 1, jsCtx);
             }
             if (rawHeader != null && rawHeader.startsWith("{")) {
                 JsonObject obj = LegadoJsRuntime.parseLenientJsonObject(rawHeader);

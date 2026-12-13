@@ -3,6 +3,8 @@ package com.mcphone.addon.onlinereader.client;
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
 import com.mcphone.addon.onlinereader.data.BookOrigin;
 import com.mcphone.addon.onlinereader.data.BookStore;
+import com.mcphone.addon.onlinereader.data.BookmarkStore;
+import com.mcphone.addon.onlinereader.data.OfflineCacheManager;
 import com.mcphone.addon.onlinereader.data.OnlineBook;
 import com.mcphone.addon.onlinereader.data.OnlineHttpClient;
 import com.mcphone.addon.onlinereader.data.OnlineSourceLibrary;
@@ -43,12 +45,17 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class OnlineReaderPage extends ModernPhonePage {
 
     static final int TAB_SHELF = 0;
-    static final int TAB_SEARCH = 1;
-    static final int TAB_RSS = 2;
-    static final int TAB_SOURCES = 3;
+    static final int TAB_EXPLORE = 1;
+    static final int TAB_SEARCH = 2;
+    static final int TAB_RSS = 3;
+    static final int TAB_SOURCES = 4;
 
-    // GLFW & MC 26.3 SDL3 翻页扩展键码
+    // GLFW & MC 26.3 SDL3 翻页与快捷键码
     private static final int GLFW_KEY_SPACE = 32;
+    private static final int GLFW_KEY_B = 66;
+    private static final int GLFW_KEY_F = 70;
+    private static final int GLFW_MOD_CONTROL = 2;
+    private static final int GLFW_MOD_ALT = 4;
     private static final int GLFW_KEY_PAGE_UP = 266;
     private static final int GLFW_KEY_PAGE_DOWN = 267;
     private static final int SDL_SCANCODE_SPACE = 44;
@@ -63,6 +70,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
     private boolean showedGestureHint;
 
     private final ShelfTab shelfTab;
+    private final ExploreTab exploreTab;
     private final SearchTab searchTab;
     private final RssTab rssTab;
     private final SourcesTab sourcesTab;
@@ -82,12 +90,13 @@ public final class OnlineReaderPage extends ModernPhonePage {
     public OnlineReaderPage() {
         super();
         this.shelfTab = new ShelfTab(this);
+        this.exploreTab = new ExploreTab(this);
         this.searchTab = new SearchTab(this);
         this.rssTab = new RssTab(this);
         this.sourcesTab = new SourcesTab(this);
         this.shell = new RootShell(
-                List.of(shelfTab, searchTab, rssTab, sourcesTab),
-                new Glyph[]{Glyph.SHELF, Glyph.SEARCH, Glyph.RSS, Glyph.GLOBE});
+                List.of(shelfTab, exploreTab, searchTab, rssTab, sourcesTab),
+                new Glyph[]{Glyph.SHELF, Glyph.GRID, Glyph.SEARCH, Glyph.RSS, Glyph.GLOBE});
         setRoot(buildRootPage());
     }
 
@@ -105,6 +114,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
 
     void refreshSourcesUi() {
         sourcesTab.rebuild();
+        exploreTab.refresh();
         searchTab.refresh();
     }
 
@@ -118,6 +128,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
         int imported = BookStore.ingestSourceFiles();
         int rssImported = RssSourceLibrary.ingestLocalFiles();
         shelfTab.reload();
+        exploreTab.refresh();
         rssTab.rebuild();
         sourcesTab.rebuild();
         if (imported > 0 && rssImported > 0) {
@@ -132,6 +143,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
     @Override
     public void onClose() {
         closed = true;
+        exploreTab.stopLoading();
         searchTab.stopSearch();
         rssTab.onHidden();
         EmbeddedWebViewWidget.disposeWarmPool();
@@ -144,6 +156,10 @@ public final class OnlineReaderPage extends ModernPhonePage {
     public boolean onBack() {
         if (hasOverlay()) {
             return super.onBack();
+        }
+        if (stackDepth() > 1 && activeReaderView != null && activeReaderView.isSearchOpen()) {
+            activeReaderView.closeSearch();
+            return true;
         }
         if (stackDepth() > 1 && activeReaderView != null && activeReaderView.isMenuOpen()) {
             activeReaderView.setMenuOpen(false);
@@ -166,6 +182,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
             return true;
         }
         if (shell.selectedIndex() != TAB_SHELF) {
+            exploreTab.stopLoading();
             searchTab.stopSearch();
             shell.select(TAB_SHELF);
             shelfTab.reload();
@@ -190,6 +207,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
             @Override
             public void onEnter() {
                 shelfTab.reload();
+                exploreTab.refresh();
                 rssTab.rebuild();
                 sourcesTab.rebuild();
             }
@@ -206,6 +224,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
         int imported = BookStore.ingestSourceFiles();
         int rssImported = RssSourceLibrary.ingestLocalFiles();
         sourcesTab.rebuild();
+        exploreTab.refresh();
         rssTab.rebuild();
         shelfTab.reload();
         if (imported > 0 && rssImported > 0) {
@@ -255,6 +274,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
             Minecraft.getInstance().execute(() -> {
                 if (closed) return;
                 sourcesTab.rebuild();
+                exploreTab.refresh();
                 rssTab.rebuild();
                 shelfTab.reload();
                 if (res.ok()) {
@@ -485,6 +505,8 @@ public final class OnlineReaderPage extends ModernPhonePage {
                 tr("mcphoneonlinereader.page.cancel", "取消"),
                 tr("mcphoneonlinereader.page.delete", "删除"),
                 () -> {
+                    OfflineCacheManager.cancel(cached.cacheKey());
+                    BookmarkStore.clearBook(cached.cacheKey());
                     TocStore.forget(cached.cacheKey());
                     BookStore.deleteBook(cached.dir());
                     shelfTab.reload();
@@ -677,6 +699,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
             @Override public void refreshChapter() {
                 if (book != null) {
                     OnlineBook.deleteChapter(book.dir(), book.source.sourceKey(), chapter);
+                    OfflineCacheManager.invalidateCount(bookKey);
                     ensureChapter(false);
                     showToast(tr("mcphoneonlinereader.reader.refreshing_chapter", "正在重新拉取本章…"), 1.6f);
                 }
@@ -685,6 +708,14 @@ public final class OnlineReaderPage extends ModernPhonePage {
             @Override public void onPageClamped(int clampedPage) {
                 page = clampedPage;
                 saveProgress();
+            }
+            @Override public boolean isCurrentBookmarked() {
+                if (bookKey == null || activeReaderView == null) return false;
+                int spanEnd = activeReaderView.isTwoPageActive() ? (page + 1) : page;
+                return BookmarkStore.hasBookmarkInRange(bookKey, chapter, page, spanEnd);
+            }
+            @Override public void toggleBookmark(String excerpt) {
+                toggleCurrentBookmark(excerpt);
             }
         }, this::chapterName);
         if (book != null) {
@@ -740,6 +771,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
             try {
                 String text = OnlineBook.fetchChapter(currentBook.source, target);
                 OnlineBook.saveChapter(dir, sourceKey, chap, text);
+                OfflineCacheManager.invalidateCount(currentBook.cacheKey());
                 Minecraft.getInstance().execute(() -> {
                     if (closed || run != readerGeneration || book == null || chap != chapter || activeReaderView == null) {
                         return;
@@ -779,6 +811,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
                     if (closed) return;
                     String text = OnlineBook.fetchChapter(opened.source, target);
                     OnlineBook.saveChapter(dir, sourceKey, nextIdx, text);
+                    OfflineCacheManager.invalidateCount(opened.cacheKey());
                 } catch (Throwable ignored) {
                 } finally {
                     IN_FLIGHT_CHAPTER_PREFETCH.remove(dedupKey);
@@ -793,8 +826,9 @@ public final class OnlineReaderPage extends ModernPhonePage {
         if (book == null || activeReaderView == null) return;
         Font font = Minecraft.getInstance().font;
         int totalPages = activeReaderView.pageCount(font);
-        if (page + 1 < totalPages) {
-            page++;
+        int step = activeReaderView.pageStep();
+        if (page + step < totalPages) {
+            page += step;
             activeReaderView.setPage(page);
             saveProgress();
         } else if (chapter + 1 < book.chapterCount()) {
@@ -809,8 +843,9 @@ public final class OnlineReaderPage extends ModernPhonePage {
 
     private void previousPage() {
         if (book == null || activeReaderView == null) return;
+        int step = activeReaderView.pageStep();
         if (page > 0) {
-            page--;
+            page = Math.max(0, page - step);
             activeReaderView.setPage(page);
             saveProgress();
         } else if (chapter > 0) {
@@ -824,6 +859,10 @@ public final class OnlineReaderPage extends ModernPhonePage {
     }
 
     private void goToChapter(int index) {
+        goToChapterPage(index, 0);
+    }
+
+    private void goToChapterPage(int index, int targetPage) {
         if (book == null) return;
         int clamped = Math.max(0, Math.min(book.chapterCount() - 1, index));
         if (clamped == chapter && index != chapter) {
@@ -833,19 +872,39 @@ public final class OnlineReaderPage extends ModernPhonePage {
             return;
         }
         chapter = clamped;
-        page = 0;
+        page = Math.max(0, targetPage);
         ensureChapter(false);
         saveProgress();
+    }
+
+    private void toggleCurrentBookmark(String excerpt) {
+        if (book == null || bookKey == null) return;
+        boolean added = BookmarkStore.toggle(bookKey, chapter, page, chapterName(chapter), excerpt);
+        if (activeReaderHost != null) {
+            activeReaderHost.refreshBookmarks();
+        }
+        showToast(added
+                ? tr("mcphoneonlinereader.bookmark.added", "已添加书签")
+                : tr("mcphoneonlinereader.bookmark.removed", "已移除书签"), 1.4f);
     }
 
     private void openTocSheet() {
         if (book == null || book.chapterCount() <= 0) return;
         final Overlays.Sheet[] ref = new Overlays.Sheet[1];
-        ReaderSheets.TocSheetContent content = new ReaderSheets.TocSheetContent(book.chapters, chapter, idx -> {
-            goToChapter(idx);
-            if (ref[0] != null) ref[0].dismiss();
-            showToast(chapterName(idx), 1.4f);
-        });
+        ReaderSheets.TocSheetContent content = new ReaderSheets.TocSheetContent(
+                bookKey,
+                book.chapters,
+                chapter,
+                idx -> {
+                    goToChapter(idx);
+                    if (ref[0] != null) ref[0].dismiss();
+                    showToast(chapterName(idx), 1.4f);
+                },
+                (chapIdx, pageIdx) -> {
+                    goToChapterPage(chapIdx, pageIdx);
+                    if (ref[0] != null) ref[0].dismiss();
+                    showToast(chapterName(chapIdx), 1.4f);
+                });
         ref[0] = new Overlays.Sheet(content).fill(true);
         showOverlay(ref[0]);
     }
@@ -885,11 +944,16 @@ public final class OnlineReaderPage extends ModernPhonePage {
         ImmersiveReaderHost(ReaderTextView textView) {
             this.textView = textView;
             this.sidebarToc = new ReaderSheets.SidebarTocPane(
+                    bookKey,
                     book != null ? book.chapters : List.of(),
                     chapter,
                     idx -> {
                         goToChapter(idx);
                         showToast(chapterName(idx), 1.3f);
+                    },
+                    (chapIdx, pageIdx) -> {
+                        goToChapterPage(chapIdx, pageIdx);
+                        showToast(chapterName(chapIdx), 1.3f);
                     },
                     this::toggleSidebarToc);
         }
@@ -901,9 +965,14 @@ public final class OnlineReaderPage extends ModernPhonePage {
         void toggleSidebarToc() {
             sidebarOpen = !sidebarOpen;
             if (sidebarOpen) {
+                sidebarToc.refreshBookmarks(bookKey);
                 sidebarToc.tocList.scrollToOriginalChapter(chapter, false);
             }
             relayoutChildren();
+        }
+
+        void refreshBookmarks() {
+            sidebarToc.refreshBookmarks(bookKey);
         }
 
         void syncCurrentChapter(int chap) {
@@ -911,7 +980,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
         }
 
         void updateChapters(List<OnlineBook.Chapter> chapters, int chap) {
-            sidebarToc.setChapters(chapters, chap);
+            sidebarToc.setChapters(bookKey, chapters, chap);
         }
 
         @Override
@@ -997,8 +1066,23 @@ public final class OnlineReaderPage extends ModernPhonePage {
                 return sidebarToc.keyPressed(keyCode, scanCode, modifiers);
             }
             if (book == null) return false;
+            boolean ctrl = (modifiers & GLFW_MOD_CONTROL) != 0;
+            boolean alt = (modifiers & GLFW_MOD_ALT) != 0;
+            if (ctrl && (keyCode == GLFW_KEY_F || keyCode == 'f')) {
+                textView.openSearch();
+                return true;
+            }
+            if (textView.isSearchOpen()) {
+                if (textView.keyPressed(keyCode, scanCode, modifiers)) {
+                    return true;
+                }
+            }
             if (ModernKeyCodes.isEscape(keyCode, scanCode) && textView.isMenuOpen()) {
                 textView.setMenuOpen(false);
+                return true;
+            }
+            if (!textView.isSearchOpen() && !ctrl && !alt && (keyCode == GLFW_KEY_B || keyCode == 'b')) {
+                toggleCurrentBookmark(textView.currentExcerpt());
                 return true;
             }
             if (ModernKeyCodes.isEnter(keyCode, scanCode)) {
@@ -1024,12 +1108,16 @@ public final class OnlineReaderPage extends ModernPhonePage {
 
         @Override
         public boolean charTyped(int codePoint, int modifiers) {
+            if (textView.capturesKeyboard()) {
+                return textView.charTyped(codePoint, modifiers);
+            }
             return tabletActive && sidebarOpen && sidebarToc.charTyped(codePoint, modifiers);
         }
 
         @Override
         public boolean capturesKeyboard() {
-            return tabletActive && sidebarOpen && sidebarToc.capturesKeyboard();
+            return textView.capturesKeyboard()
+                    || (tabletActive && sidebarOpen && sidebarToc.capturesKeyboard());
         }
 
         @Override

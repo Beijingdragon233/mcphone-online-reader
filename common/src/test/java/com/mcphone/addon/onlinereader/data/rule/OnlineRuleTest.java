@@ -157,6 +157,7 @@ public class OnlineRuleTest {
         deepLogBugfixesAndBookDetail();
         cookiesAndRateLimiterTest();
         rhinoRegExpAndRuleTemplateFixes();
+        exploreCacheBookmarksAndSpreadTest();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -1709,6 +1710,123 @@ public class OnlineRuleTest {
         } finally {
             com.mcphone.addon.onlinereader.data.SourceAuthStore.configureStorage(null);
             if (authTmp != null) BookStore.deleteBook(authTmp);
+        }
+    }
+
+    // ============================================================
+    //  25. 发现书城、离线缓存统计、书签持久化与双页偏好测试
+    // ============================================================
+
+    static void exploreCacheBookmarksAndSpreadTest() {
+        // 1. LegadoSource 解析 exploreUrl / ruleExplore / enabledExplore
+        String exploreTextSrcJson = """
+                {
+                  "bookSourceName": "书城测试站",
+                  "bookSourceUrl": "https://store.test",
+                  "searchUrl": "https://store.test/s?q={{key}}",
+                  "exploreUrl": "—— 热门榜单 ——::\\n玄幻榜::/rank/xh?p={{page}}&&都市榜::/rank/ds?p={{page}}\\n完本精选::/rank/end?p={{page}}",
+                  "ruleSearch": {
+                    "bookList": "class.item",
+                    "name": "class.t@text",
+                    "author": "class.a@text",
+                    "bookUrl": "tag.a@href"
+                  },
+                  "ruleExplore": {
+                    "bookList": "class.rank-item"
+                  }
+                }
+                """;
+        LegadoSource exSrc = LegadoSource.parse(exploreTextSrcJson).source();
+        check(exSrc != null && exSrc.hasExplore(), "应识别含 exploreUrl 的启用书源");
+        var textCats = com.mcphone.addon.onlinereader.data.OnlineExplore.parseCategories(exSrc);
+        eq(textCats.size(), 4, "文本格式 exploreUrl 应解析出 1 个分组标题 + 3 个可抓取分类");
+        check(textCats.get(0).header(), "空 URL 条目应标记为分组标题 header");
+        eq(textCats.get(1).title(), "玄幻榜", "&& 同行拆分第 1 项标题正确");
+        eq(textCats.get(1).url(), "/rank/xh?p={{page}}", "&& 同行拆分第 1 项 URL 保留参数");
+        eq(textCats.get(2).title(), "都市榜", "&& 同行拆分第 2 项标题正确");
+        eq(com.mcphone.addon.onlinereader.data.OnlineExplore.firstFetchable(textCats).title(), "玄幻榜",
+                "firstFetchable 自动跳过纯标题分组");
+
+        // 2. ruleExplore 留空字段回退 ruleSearch
+        String rankHtml = "<div class=\"rank-item\"><a href=\"/b/101\"><span class=\"t\">剑来</span></a><span class=\"a\">烽火戏诸侯</span></div>";
+        var exHits = com.mcphone.addon.onlinereader.data.OnlineExplore.parseResponse(
+                exSrc, rankHtml, "https://store.test/rank/xh?p=1", 1);
+        eq(exHits.size(), 1, "发现响应使用 ruleExplore.bookList 解析出 1 本书");
+        eq(exHits.get(0).title(), "剑来", "ruleExplore.name 留空时自动回退 ruleSearch.name");
+        eq(exHits.get(0).detailUrl(), "https://store.test/b/101", "ruleExplore.bookUrl 留空时自动回退 ruleSearch.bookUrl");
+
+        // 3. JSON 数组与 @js: 动态 exploreUrl
+        String exploreJsonSrc = """
+                {
+                  "bookSourceName": "JSON书城",
+                  "bookSourceUrl": "https://jstore.test",
+                  "exploreUrl": "[{\\"title\\":\\"男生榜\\",\\"url\\":\\"\\"},{\\"title\\":\\"热读榜\\",\\"url\\":\\"https://jstore.test/hot?page={{page}}\\"}]"
+                }
+                """;
+        LegadoSource jEx = LegadoSource.parse(exploreJsonSrc).source();
+        var jCats = com.mcphone.addon.onlinereader.data.OnlineExplore.parseCategories(jEx);
+        eq(jCats.size(), 2, "JSON 数组 exploreUrl 解析出 2 项");
+        check(jCats.get(0).header() && !jCats.get(1).header(), "JSON 数组正确区分标题与可抓分类");
+
+        if (LegadoJsRuntime.isAvailable()) {
+            String exploreJsSrc = """
+                    {
+                      "bookSourceName": "JS书城",
+                      "bookSourceUrl": "https://jsstore.test",
+                      "exploreUrl": "@js:JSON.stringify([{title:'巅峰榜',url:'https://jsstore.test/top/{{page}}'},{title:'新书榜',url:'https://jsstore.test/new/{{page}}'}])"
+                    }
+                    """;
+            LegadoSource jsEx = LegadoSource.parse(exploreJsSrc).source();
+            var jsCats = com.mcphone.addon.onlinereader.data.OnlineExplore.parseCategories(jsEx);
+            eq(jsCats.size(), 2, "@js: 动态 exploreUrl 正确生成 2 个榜单");
+            eq(jsCats.get(0).title(), "巅峰榜", "@js: 动态榜单首项标题正确");
+        }
+
+        // 4. BookmarkStore 持久化、切换、范围查询与删除
+        Path tmp = null;
+        try {
+            tmp = Files.createTempDirectory("mcphone-upgrade-test");
+            Path bmFile = tmp.resolve("bookmarks.json");
+            com.mcphone.addon.onlinereader.data.BookmarkStore.configureStorage(bmFile);
+
+            check(com.mcphone.addon.onlinereader.data.BookmarkStore.toggle("bk1", 3, 2, "第四章 风起", "夜色深沉，山雨欲来。"),
+                    "首次 toggle 添加书签返回 true");
+            check(com.mcphone.addon.onlinereader.data.BookmarkStore.hasBookmark("bk1", 3, 2), "精确页码命中书签");
+            check(com.mcphone.addon.onlinereader.data.BookmarkStore.hasBookmarkInRange("bk1", 3, 2, 3), "双页范围命中书签");
+            check(!com.mcphone.addon.onlinereader.data.BookmarkStore.hasBookmarkInRange("bk1", 3, 4, 5), "其他双页范围不误命中");
+
+            // 重新加载磁盘验证持久化
+            com.mcphone.addon.onlinereader.data.BookmarkStore.configureStorage(bmFile);
+            var bms = com.mcphone.addon.onlinereader.data.BookmarkStore.list("bk1");
+            eq(bms.size(), 1, "重启重载后保留 1 条书签");
+            eq(bms.get(0).chapterTitle(), "第四章 风起", "书签章节标题持久化正确");
+            check(!com.mcphone.addon.onlinereader.data.BookmarkStore.toggle("bk1", 3, 2, "第四章 风起", ""),
+                    "同位置再次 toggle 应移除并返回 false");
+            eq(com.mcphone.addon.onlinereader.data.BookmarkStore.list("bk1").size(), 0, "移除后书签列表为空");
+
+            // 5. OfflineCacheManager 已缓存章节计数（按源隔离目录）
+            Path bookDir = tmp.resolve("srcHash").resolve("bookHash");
+            OnlineBook.saveChapter(bookDir, "srcA", 0, "第一章正文");
+            OnlineBook.saveChapter(bookDir, "srcA", 2, "第三章正文");
+            OnlineBook.saveChapter(bookDir, "srcB", 1, "另一源正文");
+            eq(com.mcphone.addon.onlinereader.data.OfflineCacheManager.countCachedChapters(bookDir, "srcA", 10), 2,
+                    "按书源精确统计已缓存章节数（不串其他源）");
+            eq(com.mcphone.addon.onlinereader.data.OfflineCacheManager.countCachedChapters(bookDir, "srcB", 10), 1,
+                    "另一书源独立统计为 1 章");
+
+            // 6. ReaderPrefs twoPageSpread 持久化
+            Path prefsFile = tmp.resolve("reader-prefs.json");
+            com.mcphone.addon.onlinereader.data.ReaderPrefs.configureStorage(prefsFile);
+            check(!com.mcphone.addon.onlinereader.data.ReaderPrefs.isTwoPageSpread(), "双页模式默认关闭");
+            com.mcphone.addon.onlinereader.data.ReaderPrefs.setTwoPageSpread(true);
+            com.mcphone.addon.onlinereader.data.ReaderPrefs.configureStorage(prefsFile);
+            check(com.mcphone.addon.onlinereader.data.ReaderPrefs.isTwoPageSpread(), "双页模式重启重载保持开启");
+        } catch (Exception e) {
+            check(false, "升级功能测试不应抛异常: " + e);
+        } finally {
+            com.mcphone.addon.onlinereader.data.BookmarkStore.configureStorage(null);
+            com.mcphone.addon.onlinereader.data.ReaderPrefs.configureStorage(null);
+            if (tmp != null) BookStore.deleteBook(tmp);
         }
     }
 }
