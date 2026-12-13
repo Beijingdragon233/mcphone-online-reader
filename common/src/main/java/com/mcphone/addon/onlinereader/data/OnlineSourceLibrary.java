@@ -186,6 +186,21 @@ public final class OnlineSourceLibrary {
         return true;
     }
 
+    /** 批量删除书源（按 sourceKey 集合，一次原子写盘）。返回实际删除条数。 */
+    public static synchronized int removeBatch(java.util.Collection<String> sourceKeys) {
+        if (sourceKeys == null || sourceKeys.isEmpty()) return 0;
+        java.util.Set<String> targets = new java.util.HashSet<>(sourceKeys);
+        List<Entry> cur = new ArrayList<>(all());
+        int before = cur.size();
+        cur.removeIf(e -> targets.contains(e.source.sourceKey()));
+        int removed = before - cur.size();
+        if (removed <= 0) return 0;
+        cached = List.copyOf(cur);
+        revision++;
+        save();
+        return removed;
+    }
+
     /** 启用/停用 */
     public static synchronized boolean setEnabled(String sourceKey, boolean enabled) {
         for (Entry e : all()) {
@@ -197,6 +212,24 @@ public final class OnlineSourceLibrary {
             }
         }
         return false;
+    }
+
+    /** 批量启用/停用（按 sourceKey 集合，一次原子写盘）。返回实际发生状态变更的条数。 */
+    public static synchronized int setEnabledBatch(java.util.Collection<String> sourceKeys, boolean enabled) {
+        if (sourceKeys == null || sourceKeys.isEmpty()) return 0;
+        java.util.Set<String> targets = new java.util.HashSet<>(sourceKeys);
+        int changed = 0;
+        for (Entry e : all()) {
+            if (targets.contains(e.source.sourceKey()) && e.enabled != enabled) {
+                e.enabled = enabled;
+                changed++;
+            }
+        }
+        if (changed > 0) {
+            revision++;
+            save();
+        }
+        return changed;
     }
 
     /** 按 key 找源，找不到返回 null */

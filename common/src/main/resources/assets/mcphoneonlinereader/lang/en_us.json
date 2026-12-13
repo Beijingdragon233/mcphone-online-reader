@@ -243,5 +243,15 @@
   "mcphoneonlinereader.shelf.intro_heading": "Synopsis",
   "mcphoneonlinereader.shelf.intro_fetch": "Fetch",
   "mcphoneonlinereader.shelf.intro_loading": "Loading synopsis...",
-  "mcphoneonlinereader.shelf.intro_empty": "No synopsis available"
+  "mcphoneonlinereader.shelf.intro_empty": "No synopsis available",
+  "mcphoneonlinereader.sources.batch_selected": "%s selected",
+  "mcphoneonlinereader.sources.batch_select_all": "All",
+  "mcphoneonlinereader.sources.batch_deselect_all": "None",
+  "mcphoneonlinereader.sources.batch_invert": "Invert",
+  "mcphoneonlinereader.sources.batch_enabled_ok": "Enabled %s source(s)",
+  "mcphoneonlinereader.sources.batch_disabled_ok": "Disabled %s source(s)",
+  "mcphoneonlinereader.sources.batch_already_enabled": "All %s selected source(s) already enabled",
+  "mcphoneonlinereader.sources.batch_already_disabled": "All %s selected source(s) already disabled",
+  "mcphoneonlinereader.sources.batch_confirm_delete": "Delete %s selected source(s)?",
+  "mcphoneonlinereader.sources.batch_deleted_ok": "Deleted %s source(s)"
 }

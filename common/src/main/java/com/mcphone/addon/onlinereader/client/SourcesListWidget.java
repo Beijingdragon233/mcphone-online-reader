@@ -7,12 +7,14 @@ import com.mcphone.modernui.api.render.AeroGraphics;
 import com.mcphone.modernui.api.theme.AeroPalette;
 
 import java.util.List;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
  * 虚拟化书源列表：即便导入 841+ 条 Legado 书源也只绘制当前可见的几行。
- * 行内迷你开关一键启停；点行选中 / 查看详情。
+ * 常规模式下行内迷你开关一键启停、点行查看详情、右键快速进入批量选择；
+ * 批量模式下行首展示多选复选框，点击整行切换勾选。
  */
 final class SourcesListWidget extends VList {
 
@@ -21,13 +23,28 @@ final class SourcesListWidget extends VList {
 
     private List<OnlineSourceLibrary.Entry> entries = List.of();
     private String selectedKey;
+    private boolean batchMode;
+    private Set<String> checkedKeys = Set.of();
     private final Consumer<OnlineSourceLibrary.Entry> onSelect;
     private final BiConsumer<OnlineSourceLibrary.Entry, Boolean> onToggle;
+    private Consumer<OnlineSourceLibrary.Entry> onCheckToggle;
+    private Consumer<OnlineSourceLibrary.Entry> onEnterBatch;
 
     SourcesListWidget(Consumer<OnlineSourceLibrary.Entry> onSelect,
                       BiConsumer<OnlineSourceLibrary.Entry, Boolean> onToggle) {
         this.onSelect = onSelect;
         this.onToggle = onToggle;
+    }
+
+    void setBatchCallbacks(Consumer<OnlineSourceLibrary.Entry> onCheckToggle,
+                           Consumer<OnlineSourceLibrary.Entry> onEnterBatch) {
+        this.onCheckToggle = onCheckToggle;
+        this.onEnterBatch = onEnterBatch;
+    }
+
+    void setBatchState(boolean batchMode, Set<String> checkedKeys) {
+        this.batchMode = batchMode;
+        this.checkedKeys = checkedKeys == null ? Set.of() : checkedKeys;
     }
 
     void setEntries(List<OnlineSourceLibrary.Entry> entries, String selectedKey) {
@@ -65,7 +82,9 @@ final class SourcesListWidget extends VList {
     protected void drawRow(AeroGraphics g, int index, int rx, int ry, int rw, boolean hov) {
         AeroPalette p = g.palette();
         OnlineSourceLibrary.Entry entry = entries.get(index);
-        boolean selected = selectedKey != null && selectedKey.equals(entry.source.sourceKey());
+        String key = entry.source.sourceKey();
+        boolean checked = batchMode && checkedKeys.contains(key);
+        boolean selected = batchMode ? checked : (selectedKey != null && selectedKey.equals(key));
         if (selected) {
             g.fillRounded(rx, ry + 1, rw, ROW_H - 2, 5, Ui.tonal(p));
             Ui.rect(g, rx, ry + 7, 2, ROW_H - 14, p.accentColor());
@@ -78,8 +97,22 @@ final class SourcesListWidget extends VList {
         Ui.miniSwitch(g, swX, swY, entry.enabled, p);
 
         int textX = rx + 5;
+        if (batchMode) {
+            int cbSize = 10;
+            int cbX = rx + 5;
+            int cbY = ry + (ROW_H - cbSize) / 2;
+            if (checked) {
+                g.fillRounded(cbX, cbY, cbSize, cbSize, 3, p.accentColor());
+                Glyph.CHECK.draw(g, cbX + 1, cbY + 1, cbSize - 2, Ui.onAccent(p));
+            } else {
+                g.drawRoundedOutline(cbX, cbY, cbSize, cbSize, 3,
+                        AeroPalette.withAlpha(p.textSecondary(), hov ? 0xCC : 0x80));
+            }
+            textX = cbX + cbSize + 5;
+        }
+
         int textW = Math.max(12, swX - textX - 5);
-        SourceDiagnostics.Failure fail = SourceDiagnostics.latestOf(entry.source.sourceKey());
+        SourceDiagnostics.Failure fail = SourceDiagnostics.latestOf(key);
         g.drawText(g.ellipsize(entry.source.name(), textW), textX, ry + 3,
                 entry.enabled ? p.textPrimary() : p.textSecondary());
         if (fail != null) {
@@ -98,6 +131,16 @@ final class SourcesListWidget extends VList {
     @Override
     protected void rowClicked(int index, double mx, double my, int rx, int ry, int rw, int button) {
         OnlineSourceLibrary.Entry entry = entries.get(index);
+        if (batchMode) {
+            if (button == 0 && onCheckToggle != null) {
+                onCheckToggle.accept(entry);
+            }
+            return;
+        }
+        if (button == 1) {
+            if (onEnterBatch != null) onEnterBatch.accept(entry);
+            return;
+        }
         if (button == 0 && mx >= rx + rw - SWITCH_ZONE) {
             if (onToggle != null) onToggle.accept(entry, !entry.enabled);
         } else if (onSelect != null) {

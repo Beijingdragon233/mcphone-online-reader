@@ -243,5 +243,15 @@
   "mcphoneonlinereader.shelf.intro_heading": "简介",
   "mcphoneonlinereader.shelf.intro_fetch": "获取简介",
   "mcphoneonlinereader.shelf.intro_loading": "正在获取简介…",
-  "mcphoneonlinereader.shelf.intro_empty": "暂无简介"
+  "mcphoneonlinereader.shelf.intro_empty": "暂无简介",
+  "mcphoneonlinereader.sources.batch_selected": "已选 %s",
+  "mcphoneonlinereader.sources.batch_select_all": "全选",
+  "mcphoneonlinereader.sources.batch_deselect_all": "取消全选",
+  "mcphoneonlinereader.sources.batch_invert": "反选",
+  "mcphoneonlinereader.sources.batch_enabled_ok": "已启用 %s 个书源",
+  "mcphoneonlinereader.sources.batch_disabled_ok": "已停用 %s 个书源",
+  "mcphoneonlinereader.sources.batch_already_enabled": "选中的 %s 个书源均已启用",
+  "mcphoneonlinereader.sources.batch_already_disabled": "选中的 %s 个书源均已停用",
+  "mcphoneonlinereader.sources.batch_confirm_delete": "确定删除选中的 %s 个书源？",
+  "mcphoneonlinereader.sources.batch_deleted_ok": "已删除 %s 个书源"
 }
