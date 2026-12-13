@@ -22,9 +22,15 @@ public final class BookStore {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     public record BookMeta(String detailUrl, String title, String coverUrl,
-                           String author, String activeSourceKey, List<BookOrigin> origins) {
+                           String author, String activeSourceKey, List<BookOrigin> origins,
+                           String intro) {
         public BookMeta(String detailUrl, String title, String coverUrl) {
-            this(detailUrl, title, coverUrl, "", "", List.of());
+            this(detailUrl, title, coverUrl, "", "", List.of(), "");
+        }
+
+        public BookMeta(String detailUrl, String title, String coverUrl,
+                        String author, String activeSourceKey, List<BookOrigin> origins) {
+            this(detailUrl, title, coverUrl, author, activeSourceKey, origins, "");
         }
 
         public BookMeta {
@@ -34,27 +40,41 @@ public final class BookStore {
             author = author == null ? "" : author;
             activeSourceKey = activeSourceKey == null ? "" : activeSourceKey;
             origins = origins == null ? List.of() : List.copyOf(origins);
+            intro = intro == null ? "" : intro.trim();
         }
     }
 
     public record CachedBook(String title, String detailUrl, String cacheKey,
                              Path dir, LegadoSource source, List<OnlineBook.Chapter> chapters,
-                             String coverUrl, String author, List<BookOrigin> origins) {
+                             String coverUrl, String author, List<BookOrigin> origins,
+                             String intro) {
         public CachedBook(String title, String detailUrl, String cacheKey,
                           Path dir, LegadoSource source, List<OnlineBook.Chapter> chapters) {
-            this(title, detailUrl, cacheKey, dir, source, chapters, "", "", List.of());
+            this(title, detailUrl, cacheKey, dir, source, chapters, "", "", List.of(), "");
         }
 
         public CachedBook(String title, String detailUrl, String cacheKey,
                           Path dir, LegadoSource source, List<OnlineBook.Chapter> chapters,
                           String coverUrl) {
-            this(title, detailUrl, cacheKey, dir, source, chapters, coverUrl, "", List.of());
+            this(title, detailUrl, cacheKey, dir, source, chapters, coverUrl, "", List.of(), "");
+        }
+
+        public CachedBook(String title, String detailUrl, String cacheKey,
+                          Path dir, LegadoSource source, List<OnlineBook.Chapter> chapters,
+                          String coverUrl, String author, List<BookOrigin> origins) {
+            this(title, detailUrl, cacheKey, dir, source, chapters, coverUrl, author, origins, "");
         }
 
         public CachedBook {
             coverUrl = coverUrl == null ? "" : coverUrl;
             author = author == null ? "" : author;
             origins = origins == null ? List.of() : List.copyOf(origins);
+            intro = intro == null ? "" : intro.trim();
+        }
+
+        public CachedBook withIntro(String newIntro) {
+            return new CachedBook(title, detailUrl, cacheKey, dir, source, chapters,
+                    coverUrl, author, origins, newIntro);
         }
 
         public int originCount() {
@@ -114,7 +134,7 @@ public final class BookStore {
                         ProgressStore.Spot spot = ProgressStore.get(cacheKey);
                         scanned.add(new ScannedEntry(
                                 title, detailUrl, cacheKey, bookDir, source, chapters,
-                                coverUrl, author, activeKey, origins, spot));
+                                coverUrl, author, activeKey, origins, meta.intro(), spot));
                     }
                 }
             }
@@ -147,7 +167,7 @@ public final class BookStore {
             if (group.size() == 1) {
                 ScannedEntry e = group.get(0);
                 out.add(new CachedBook(e.title, e.detailUrl, e.cacheKey, e.dir, e.source,
-                        e.chapters, e.coverUrl, e.author, e.origins));
+                        e.chapters, e.coverUrl, e.author, e.origins, e.intro));
             } else {
                 out.add(consolidateGroup(group));
             }
@@ -188,9 +208,9 @@ public final class BookStore {
         List<BookOrigin> merged = BookOrigin.mergeDistinct(existing.origins(), extraOrigins);
 
         saveMeta(dir, existing.detailUrl(), existing.title(), finalCover,
-                finalAuthor, existing.activeSourceKey(), merged);
+                finalAuthor, existing.activeSourceKey(), merged, existing.intro());
         return new BookMeta(existing.detailUrl(), existing.title(), finalCover,
-                finalAuthor, existing.activeSourceKey(), merged);
+                finalAuthor, existing.activeSourceKey(), merged, existing.intro());
     }
 
     /**
@@ -211,12 +231,13 @@ public final class BookStore {
                     String coverUrl = jsonString(obj, "coverUrl");
                     String author = jsonString(obj, "author");
                     String activeSourceKey = jsonString(obj, "activeSourceKey");
+                    String intro = jsonString(obj, "intro");
                     List<BookOrigin> origins = parseOrigins(obj.get("origins"));
                     if (activeSourceKey.isBlank()) {
                         LegadoSource snap = loadSource(dir);
                         if (snap != null) activeSourceKey = snap.sourceKey();
                     }
-                    return new BookMeta(detailUrl, title, coverUrl, author, activeSourceKey, origins);
+                    return new BookMeta(detailUrl, title, coverUrl, author, activeSourceKey, origins, intro);
                 }
             } catch (Exception error) {
                 OnlineReaderAddon.warn("读取 meta.json 失败 {}: {}", jsonFile, error.toString());
@@ -248,11 +269,17 @@ public final class BookStore {
     }
 
     /**
-     * 持久化书籍元数据到 {@code meta.json}（含作者、当前激活源与多书源列表）。
+     * 持久化书籍元数据到 {@code meta.json}（含作者、当前激活源、多书源列表与简介）。
      * 空值字段自动保留磁盘上已有的非空值；{@code origins} 与已有列表按 {@code sourceKey + detailUrl} 去重合并。
      */
     public static void saveMeta(Path dir, String detailUrl, String title, String coverUrl,
                                 String author, String activeSourceKey, List<BookOrigin> origins) {
+        saveMeta(dir, detailUrl, title, coverUrl, author, activeSourceKey, origins, "");
+    }
+
+    public static void saveMeta(Path dir, String detailUrl, String title, String coverUrl,
+                                String author, String activeSourceKey, List<BookOrigin> origins,
+                                String intro) {
         if (dir == null) return;
         try {
             BookMeta existing = loadMeta(dir);
@@ -263,6 +290,7 @@ public final class BookStore {
             String finalAuthor = !cleanedAuthor.isBlank() ? cleanedAuthor : existing.author();
             String finalActiveKey = activeSourceKey != null && !activeSourceKey.isBlank()
                     ? activeSourceKey.trim() : existing.activeSourceKey();
+            String finalIntro = intro != null && !intro.isBlank() ? intro.trim() : existing.intro();
             List<BookOrigin> mergedOrigins = BookOrigin.mergeDistinct(existing.origins(), origins);
 
             JsonObject obj = new JsonObject();
@@ -271,6 +299,9 @@ public final class BookStore {
             obj.addProperty("coverUrl", finalCover);
             obj.addProperty("author", finalAuthor);
             obj.addProperty("activeSourceKey", finalActiveKey);
+            if (!finalIntro.isEmpty()) {
+                obj.addProperty("intro", finalIntro);
+            }
 
             JsonArray arr = new JsonArray();
             for (BookOrigin origin : mergedOrigins) {
@@ -298,7 +329,19 @@ public final class BookStore {
             return;
         }
         saveMeta(dir, existing.detailUrl(), existing.title(), coverUrl,
-                existing.author(), existing.activeSourceKey(), existing.origins());
+                existing.author(), existing.activeSourceKey(), existing.origins(), existing.intro());
+    }
+
+    /** 单独更新已缓存书籍的简介文本（非空时写盘，保留既有字段与 origins）。 */
+    public static void updateIntro(Path dir, String intro) {
+        if (dir == null || intro == null || intro.isBlank()) return;
+        BookMeta existing = loadMeta(dir);
+        String cleaned = intro.trim();
+        if (cleaned.equals(existing.intro()) && Files.isRegularFile(dir.resolve("meta.json"))) {
+            return;
+        }
+        saveMeta(dir, existing.detailUrl(), existing.title(), existing.coverUrl(),
+                existing.author(), existing.activeSourceKey(), existing.origins(), cleaned);
     }
 
     /** 将当前激活书源的原始 JSON 快照写入 {@code source.json}，换源或书源被删后仍可恢复。 */
@@ -370,7 +413,7 @@ public final class BookStore {
     private record ScannedEntry(String title, String detailUrl, String cacheKey, Path dir,
                                 LegadoSource source, List<OnlineBook.Chapter> chapters,
                                 String coverUrl, String author, String activeSourceKey,
-                                List<BookOrigin> origins, ProgressStore.Spot spot) {
+                                List<BookOrigin> origins, String intro, ProgressStore.Spot spot) {
         long progressScore() {
             return spot == null ? 0L : spot.chapter() * 10_000L + spot.page();
         }
@@ -386,12 +429,14 @@ public final class BookStore {
         String bestTitle = primary.title;
         String bestAuthor = primary.author;
         String bestCover = primary.coverUrl;
+        String bestIntro = primary.intro;
         List<BookOrigin> allOrigins = primary.origins;
 
         for (int i = 1; i < group.size(); i++) {
             ScannedEntry dup = group.get(i);
             if (bestAuthor.isBlank() && !dup.author.isBlank()) bestAuthor = dup.author;
             if (bestCover.isBlank() && !dup.coverUrl.isBlank()) bestCover = dup.coverUrl;
+            if (dup.intro.length() > bestIntro.length()) bestIntro = dup.intro;
             allOrigins = BookOrigin.mergeDistinct(allOrigins, dup.origins);
             migrateChapters(dup, primary.dir);
             TocStore.forget(dup.cacheKey);
@@ -399,10 +444,10 @@ public final class BookStore {
         }
 
         saveMeta(primary.dir, primary.detailUrl, bestTitle, bestCover,
-                bestAuthor, primary.activeSourceKey, allOrigins);
+                bestAuthor, primary.activeSourceKey, allOrigins, bestIntro);
 
         return new CachedBook(bestTitle, primary.detailUrl, primary.cacheKey, primary.dir,
-                primary.source, primary.chapters, bestCover, bestAuthor, allOrigins);
+                primary.source, primary.chapters, bestCover, bestAuthor, allOrigins, bestIntro);
     }
 
     private static void migrateChapters(ScannedEntry dup, Path primaryDir) {

@@ -1,14 +1,19 @@
 package com.mcphone.addon.onlinereader.client;
 
 import com.mcphone.addon.onlinereader.data.BookStore;
+import com.mcphone.addon.onlinereader.data.OnlineBook;
+import com.mcphone.addon.onlinereader.data.OnlineHttpClient;
 import com.mcphone.addon.onlinereader.data.ProgressStore;
 import com.mcphone.addon.onlinereader.data.ReaderPrefs;
 import com.mcphone.modernui.api.i18n.ModernI18n;
 import com.mcphone.modernui.api.render.AeroGraphics;
 import com.mcphone.modernui.api.theme.AeroPalette;
+import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** 书架：手机为「顶栏 + 下划线筛选 + 列表/封面网格」，平板为「工具栏 + Master 书目 + Detail 详情」。 */
 final class ShelfTab extends TabPage {
@@ -28,6 +33,9 @@ final class ShelfTab extends TabPage {
     private final Widgets.IconBtn moreBtn;
     private final List<Widgets.IconBtn> actions = new ArrayList<>();
     private final DetailPanels.BookDetail detail;
+    private DetailPanels.BookDetail activeSheetDetail;
+    private final Set<String> introRequestedKeys = new HashSet<>();
+    private final Set<String> introFetchingKeys = new HashSet<>();
     private final EmptyState emptyAll;
     private final EmptyState emptyGroup;
 
@@ -65,7 +73,8 @@ final class ShelfTab extends TabPage {
         this.detail = new DetailPanels.BookDetail(true,
                 page::openCached,
                 page::openSourceSwitcherForCached,
-                page::confirmRemoveCachedBook);
+                page::confirmRemoveCachedBook,
+                b -> requestIntro(b, true));
         this.emptyAll = new EmptyState(EmptyState.Art.BOOKS,
                 () -> tr("mcphoneonlinereader.shelf.empty_title", "书架还是空的"),
                 () -> tr("mcphoneonlinereader.shelf.empty_hint", "搜索在线书籍，或导入书源后开始阅读"))
@@ -127,6 +136,10 @@ final class ShelfTab extends TabPage {
         if (active == null && !filtered.isEmpty()) active = filtered.get(0);
         selectedKey = active != null ? active.cacheKey() : null;
         detail.setSelected(active);
+        if (active != null) {
+            detail.setLoadingIntro(introFetchingKeys.contains(active.cacheKey()));
+            if (tablet) requestIntro(active, false);
+        }
         list.setSelectedCacheKey(selectedKey);
         list.setBooks(filtered, ReaderPrefs.isShelfGrid());
         if (width > 0) layout(x, y, width, height);
@@ -157,6 +170,8 @@ final class ShelfTab extends TabPage {
             } else {
                 selectedKey = book.cacheKey();
                 detail.setSelected(book);
+                detail.setLoadingIntro(introFetchingKeys.contains(book.cacheKey()));
+                requestIntro(book, false);
                 list.setSelectedCacheKey(selectedKey);
             }
         } else {
@@ -178,20 +193,87 @@ final class ShelfTab extends TabPage {
         final Overlays.Sheet[] ref = new Overlays.Sheet[1];
         DetailPanels.BookDetail content = new DetailPanels.BookDetail(false,
                 b -> {
+                    activeSheetDetail = null;
                     if (ref[0] != null) ref[0].dismiss();
                     page.openCached(b);
                 },
                 b -> {
+                    activeSheetDetail = null;
                     if (ref[0] != null) ref[0].dismiss();
                     page.openSourceSwitcherForCached(b);
                 },
                 b -> {
+                    activeSheetDetail = null;
                     if (ref[0] != null) ref[0].dismiss();
                     page.confirmRemoveCachedBook(b);
-                });
+                },
+                b -> requestIntro(b, true));
         content.setSelected(book);
+        content.setLoadingIntro(introFetchingKeys.contains(book.cacheKey()));
+        activeSheetDetail = content;
+        requestIntro(book, false);
         ref[0] = new Overlays.Sheet(content).pinHeight(true);
         page.showOverlay(ref[0]);
+    }
+
+    private void requestIntro(BookStore.CachedBook book, boolean force) {
+        if (book == null || book.detailUrl().isBlank()) return;
+        String key = book.cacheKey();
+        if (!force && (!book.intro().isBlank() || introRequestedKeys.contains(key))) return;
+        if (!introFetchingKeys.add(key)) return;
+        introRequestedKeys.add(key);
+        syncIntroLoadingState(key, true);
+
+        BookStore.CachedBook target = force ? book.withIntro("") : book;
+        OnlineHttpClient.ioExecutor().execute(() -> {
+            String fetched = OnlineBook.fetchIntro(target);
+            Minecraft.getInstance().execute(() -> {
+                introFetchingKeys.remove(key);
+                if (page.isClosed()) return;
+                if (fetched != null && !fetched.isBlank()) {
+                    applyFetchedIntro(key, fetched);
+                } else if (force) {
+                    page.showToast(tr("mcphoneonlinereader.shelf.intro_empty", "暂无简介"), 1.6f);
+                }
+                syncIntroLoadingState(key, false);
+            });
+        });
+    }
+
+    private void applyFetchedIntro(String cacheKey, String intro) {
+        List<BookStore.CachedBook> updatedShelf = new ArrayList<>(shelf.size());
+        BookStore.CachedBook updatedTarget = null;
+        for (BookStore.CachedBook b : shelf) {
+            if (b.cacheKey().equals(cacheKey)) {
+                BookStore.CachedBook next = b.withIntro(intro);
+                updatedShelf.add(next);
+                updatedTarget = next;
+            } else {
+                updatedShelf.add(b);
+            }
+        }
+        shelf = List.copyOf(updatedShelf);
+        filtered = filterByGroup(shelf, group);
+        list.setBooks(filtered, ReaderPrefs.isShelfGrid());
+        if (updatedTarget != null) {
+            if (detail.selected() != null && detail.selected().cacheKey().equals(cacheKey)) {
+                detail.setSelected(updatedTarget);
+            }
+            if (activeSheetDetail != null && activeSheetDetail.selected() != null
+                    && activeSheetDetail.selected().cacheKey().equals(cacheKey)) {
+                activeSheetDetail.setSelected(updatedTarget);
+            }
+        }
+    }
+
+    private void syncIntroLoadingState(String cacheKey, boolean loading) {
+        if (detail.selected() != null && detail.selected().cacheKey().equals(cacheKey)) {
+            detail.setLoadingIntro(loading);
+        }
+        if (activeSheetDetail != null && activeSheetDetail.selected() != null
+                && activeSheetDetail.selected().cacheKey().equals(cacheKey)) {
+            activeSheetDetail.setLoadingIntro(loading);
+        }
     }
 
     // ------------------------------------------------------------------

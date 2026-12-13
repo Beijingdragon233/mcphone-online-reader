@@ -52,12 +52,24 @@ final class DetailPanels {
         private boolean draggingScroll;
         private int viewTop;
         private int viewBottom;
+        private final Consumer<BookStore.CachedBook> onFetchIntro;
+        private boolean loadingIntro;
+        private int fetchHitX, fetchHitY, fetchHitW, fetchHitH;
 
         BookDetail(boolean pane,
                    Consumer<BookStore.CachedBook> onRead,
                    Consumer<BookStore.CachedBook> onSwitchSource,
                    Consumer<BookStore.CachedBook> onRemove) {
+            this(pane, onRead, onSwitchSource, onRemove, null);
+        }
+
+        BookDetail(boolean pane,
+                   Consumer<BookStore.CachedBook> onRead,
+                   Consumer<BookStore.CachedBook> onSwitchSource,
+                   Consumer<BookStore.CachedBook> onRemove,
+                   Consumer<BookStore.CachedBook> onFetchIntro) {
             this.pane = pane;
+            this.onFetchIntro = onFetchIntro;
             continueFull = new Widgets.Btn(() -> tr("mcphoneonlinereader.page.continue_reading", "继续阅读"),
                     () -> { if (selected != null) onRead.accept(selected); })
                     .style(Widgets.Btn.Style.FILLED).glyph(Glyph.PLAY);
@@ -92,7 +104,12 @@ final class DetailPanels {
                 scroll.snap(0f);
                 maxScroll = 0f;
                 draggingScroll = false;
+                loadingIntro = false;
             }
+        }
+
+        void setLoadingIntro(boolean loading) {
+            this.loadingIntro = loading;
         }
 
         BookStore.CachedBook selected() {
@@ -179,13 +196,26 @@ final class DetailPanels {
                 List<String> sourceLines,
                 List<String> countLines,
                 List<String> chapterLines,
+                List<String> introLines,
                 int contentHeight
         ) {}
+
+        private List<String> introLinesFor(int innerW) {
+            if (selected == null) return List.of();
+            String intro = selected.intro();
+            if (intro != null && !intro.isBlank()) {
+                return Ui.wrap(intro, innerW, 120);
+            }
+            String placeholder = loadingIntro
+                    ? tr("mcphoneonlinereader.shelf.intro_loading", "正在获取简介…")
+                    : tr("mcphoneonlinereader.shelf.intro_empty", "暂无简介");
+            return Ui.wrap(placeholder, innerW, 2);
+        }
 
         private MeasuredBook measureContent(int innerW) {
             if (selected == null || innerW <= 12) {
                 return new MeasuredBook(false, 24, 32, 0, 1, true, false, 0f, 0, 32,
-                        List.of(), List.of(), List.of(), List.of(), List.of(), 32);
+                        List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 32);
             }
             ProgressStore.Spot spot = ProgressStore.get(selected.cacheKey());
             int total = Math.max(1, selected.chapters().size());
@@ -203,6 +233,7 @@ final class DetailPanels {
             String author = selected.author() == null ? "" : selected.author().strip();
             String meta = sourceSummary();
             String chCount = tr("mcphoneonlinereader.page.chapter_count", "目录共 %s 章", total);
+            List<String> introLines = introLinesFor(innerW);
 
             if (nw) {
                 int cw = 24;
@@ -220,8 +251,10 @@ final class DetailPanels {
                 h += chapterLines.size() * 10 + 3;
                 if (!sourceLines.isEmpty()) h += sourceLines.size() * 10 + 2;
                 if (!countLines.isEmpty()) h += countLines.size() * 10;
+                // 简介区块（分隔线 + 标题 + 正文）
+                h += 6 + 12 + introLines.size() * 10 + 2;
                 return new MeasuredBook(true, cw, ch, readIdx, total, fresh, finished, frac, pct, ch,
-                        titleLines, authorLines, sourceLines, countLines, chapterLines, h);
+                        titleLines, authorLines, sourceLines, countLines, chapterLines, introLines, h);
             }
 
             int cw = 30;
@@ -239,9 +272,9 @@ final class DetailPanels {
             int heroH = Math.max(ch, rightH);
 
             List<String> chapterLines = Ui.wrap(chapTitle, innerW, 10);
-            int h = heroH + 7 + 12 + 4 + 6 + chapterLines.size() * 11 + 2;
+            int h = heroH + 7 + 12 + 4 + 6 + chapterLines.size() * 11 + 6 + 12 + introLines.size() * 10 + 2;
             return new MeasuredBook(false, cw, ch, readIdx, total, fresh, finished, frac, pct, heroH,
-                    titleLines, authorLines, sourceLines, countLines, chapterLines, h);
+                    titleLines, authorLines, sourceLines, countLines, chapterLines, introLines, h);
         }
 
         @Override
@@ -299,6 +332,7 @@ final class DetailPanels {
             final String ref = (selected.detailUrl() != null && !selected.detailUrl().isBlank())
                     ? selected.detailUrl()
                     : (selected.source() != null ? selected.source().url() : null);
+            fetchHitW = 0;
 
             g.clipped(ix, viewTop, innerW, viewH, () -> {
                 int cy = viewTop - Math.round(scrollOff);
@@ -394,6 +428,39 @@ final class DetailPanels {
                         cy += 11;
                     }
                 }
+
+                // 简介区块（分隔线 + 标题 + 手动获取/刷新 + 完整折行正文）
+                Ui.hline(g, ix, cy + 2, drawW, AeroPalette.withAlpha(p.textSecondary(), 0x26));
+                cy += 6;
+                String introHeading = tr("mcphoneonlinereader.shelf.intro_heading", "简介");
+                Ui.bold(g, introHeading, ix, cy, p.textSecondary());
+                if (onFetchIntro != null && !loadingIntro && !selected.detailUrl().isBlank()) {
+                    String actionLabel = selected.intro().isBlank()
+                            ? tr("mcphoneonlinereader.shelf.intro_fetch", "获取简介")
+                            : tr("mcphoneonlinereader.page.refresh", "刷新");
+                    int aw = Ui.tw(actionLabel);
+                    int ax = ix + drawW - aw;
+                    if (ax > ix + Ui.boldWidth(introHeading) + 6) {
+                        boolean hov = g.hovered(ax - 2, cy - 1, aw + 4, 11);
+                        Ui.text(g, actionLabel, ax, cy, hov ? p.accentColor() : AeroPalette.scaleAlpha(p.accentColor(), 0.85f));
+                        if (cy + 10 >= viewTop && cy <= viewBottom) {
+                            fetchHitX = ax - 2;
+                            fetchHitY = cy - 1;
+                            fetchHitW = aw + 4;
+                            fetchHitH = 11;
+                        }
+                    }
+                }
+                cy += 12;
+                int introColor = selected.intro().isBlank()
+                        ? AeroPalette.scaleAlpha(p.textSecondary(), 0.78f)
+                        : p.textPrimary();
+                for (String line : layout.introLines()) {
+                    if (cy + 10 >= viewTop && cy <= viewBottom) {
+                        Ui.text(g, line, ix, cy, introColor);
+                    }
+                    cy += 10;
+                }
             });
 
             if (maxScroll > 0.5f && viewH > 12) {
@@ -423,6 +490,13 @@ final class DetailPanels {
         public boolean mouseClicked(double mx, double my, int button) {
             if (selected == null || !visible || !enabled) return false;
             if (actions.mouseClicked(mx, my, button)) return true;
+            if (button == BUTTON_LEFT && onFetchIntro != null && !loadingIntro && fetchHitW > 0
+                    && mx >= fetchHitX && mx < fetchHitX + fetchHitW
+                    && my >= fetchHitY && my < fetchHitY + fetchHitH
+                    && my >= viewTop && my < viewBottom) {
+                onFetchIntro.accept(selected);
+                return true;
+            }
             if (button == BUTTON_LEFT && maxScroll > 0f && mx >= x && mx < x + width && my >= viewTop && my < viewBottom) {
                 draggingScroll = true;
                 return true;

@@ -239,5 +239,9 @@
   "mcphoneonlinereader.source.browser_hint": "Tap ✓ after login to sync cookies",
   "mcphoneonlinereader.source.browser_hint_short": "Tap ✓ to sync",
   "mcphoneonlinereader.source.cookie_synced": "Synced session cookies for %s",
-  "mcphoneonlinereader.source.cookie_empty": "No syncable cookies on this page"
+  "mcphoneonlinereader.source.cookie_empty": "No syncable cookies on this page",
+  "mcphoneonlinereader.shelf.intro_heading": "Synopsis",
+  "mcphoneonlinereader.shelf.intro_fetch": "Fetch",
+  "mcphoneonlinereader.shelf.intro_loading": "Loading synopsis...",
+  "mcphoneonlinereader.shelf.intro_empty": "No synopsis available"
 }

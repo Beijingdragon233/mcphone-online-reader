@@ -67,25 +67,32 @@ public final class OnlineBook {
         public final List<Chapter> chapters;
         public final String coverUrl;
         public final String author;
+        public final String intro;
         public final List<BookOrigin> origins;
         private final Path storageDir;
 
         public Opened(LegadoSource source, String detailUrl, String title, List<Chapter> chapters) {
-            this(source, detailUrl, title, chapters, "", "", List.of(), null);
+            this(source, detailUrl, title, chapters, "", "", "", List.of(), null);
         }
 
         public Opened(LegadoSource source, String detailUrl, String title, List<Chapter> chapters, String coverUrl) {
-            this(source, detailUrl, title, chapters, coverUrl, "", List.of(), null);
+            this(source, detailUrl, title, chapters, coverUrl, "", "", List.of(), null);
         }
 
         public Opened(LegadoSource source, String detailUrl, String title, List<Chapter> chapters,
                       String coverUrl, String author, List<BookOrigin> origins, Path storageDir) {
+            this(source, detailUrl, title, chapters, coverUrl, author, "", origins, storageDir);
+        }
+
+        public Opened(LegadoSource source, String detailUrl, String title, List<Chapter> chapters,
+                      String coverUrl, String author, String intro, List<BookOrigin> origins, Path storageDir) {
             this.source = source;
             this.detailUrl = detailUrl == null ? "" : detailUrl;
             this.title = title == null ? "" : title;
             this.chapters = List.copyOf(chapters);
             this.coverUrl = coverUrl == null ? "" : coverUrl;
             this.author = author == null ? "" : author;
+            this.intro = intro == null ? "" : intro.trim();
             this.origins = origins == null ? List.of() : List.copyOf(origins);
             this.storageDir = storageDir;
         }
@@ -95,13 +102,14 @@ public final class OnlineBook {
                     ? cached.source()
                     : LegadoSource.placeholder(cached.cacheKey());
             return new Opened(src, cached.detailUrl(), cached.title(), cached.chapters(),
-                    cached.coverUrl(), cached.author(), cached.origins(), cached.dir());
+                    cached.coverUrl(), cached.author(), cached.intro(), cached.origins(), cached.dir());
         }
 
         public int chapterCount() { return chapters.size(); }
         public Chapter chapter(int i) { return chapters.get(Math.max(0, Math.min(i, chapters.size() - 1))); }
         public String coverUrl() { return coverUrl; }
         public String author() { return author; }
+        public String intro() { return intro; }
         public List<BookOrigin> origins() { return origins; }
 
         /** 这本书在磁盘上的稳定缓存目录（换源后仍保持不变，不丢进度与目录身份） */
@@ -191,6 +199,8 @@ public final class OnlineBook {
         String resolvedAuthor = !extractedAuthor.isBlank()
                 ? extractedAuthor : BookIdentity.cleanDisplayAuthor(fallbackAuthor);
 
+        String extractedIntro = extractBookInfoIntro(detailPage, src, detailJsCtx);
+
         String coverUrl = extractBookInfoCoverUrl(detailPage, src, resp.url(), fallbackCoverUrl, detailJsCtx);
         Path bookDir = existingBookDir != null ? existingBookDir : dirOf(src.sourceKey(), resp.url());
         BookStore.BookMeta existingMeta = BookStore.loadMeta(bookDir);
@@ -201,6 +211,10 @@ public final class OnlineBook {
         }
         if (resolvedAuthor.isBlank()) {
             resolvedAuthor = existingMeta.author();
+        }
+        String resolvedIntro = !extractedIntro.isBlank() ? extractedIntro : existingMeta.intro();
+        if (!extractedIntro.isBlank() && Files.isDirectory(bookDir)) {
+            BookStore.updateIntro(bookDir, extractedIntro);
         }
 
         String canonicalDetailUrl = LegadoJsRuntime.findUrlOptionComma(url) > 0 ? url : resp.url();
@@ -217,7 +231,66 @@ public final class OnlineBook {
             SourceDiagnostics.recordSuccess(src.sourceKey());
         }
 
-        return new Opened(src, canonicalDetailUrl, resolvedTitle, chapters, coverUrl, resolvedAuthor, mergedOrigins, bookDir);
+        return new Opened(src, canonicalDetailUrl, resolvedTitle, chapters, coverUrl, resolvedAuthor, resolvedIntro, mergedOrigins, bookDir);
+    }
+
+    /**
+     * 为已缓存但尚无简介的旧书按需在线拉取详情页简介并持久化至 {@code meta.json}（后台线程专用）。
+     */
+    public static String fetchIntro(BookStore.CachedBook cached) {
+        if (cached == null) return "";
+        if (!cached.intro().isBlank()) return cached.intro();
+        LegadoSource src = cached.source();
+        String url = cached.detailUrl();
+        if (src == null || url == null || url.isBlank()) return "";
+        try {
+            String safeUrl = sanitizeRequestUrl(url);
+            OnlineHttpClient.Response resp = fetchWithSource(src, safeUrl);
+            if (resp.status() >= 400) return "";
+            RuleEngine.Page detailPage = buildPage(resp.body(), resp.url());
+            String detailBaseUrl = LegadoJsRuntime.findUrlOptionComma(safeUrl) > 0 ? safeUrl : resp.url();
+            LegadoJsRuntime.EvalContext jsCtx = buildBookJsContext(src, detailBaseUrl);
+            if (!src.bookInfoInit().isBlank()) {
+                detailPage = applyBookInfoInit(detailPage, src.bookInfoInit(), jsCtx, resp.url());
+            }
+            String intro = extractBookInfoIntro(detailPage, src, jsCtx);
+            if (!intro.isBlank() && cached.dir() != null && Files.isDirectory(cached.dir())) {
+                BookStore.updateIntro(cached.dir(), intro);
+            }
+            return intro;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    static String extractBookInfoIntro(RuleEngine.Page detailPage, LegadoSource src,
+                                       LegadoJsRuntime.EvalContext jsCtx) {
+        if (detailPage == null || src == null) return "";
+        String raw = "";
+        if (!src.bookInfo().intro().isBlank()) {
+            raw = RuleEngine.eval(detailPage, src.bookInfo().intro(), jsCtx);
+        }
+        if (raw == null || raw.isBlank()) {
+            raw = RuleEngine.eval(detailPage, "[property=\"og:description\"]@content||[name=\"description\"]@content", jsCtx);
+        }
+        return cleanIntroText(raw);
+    }
+
+    public static String cleanIntroText(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String s = raw.replace("\r\n", "\n").replace('\r', '\n');
+        s = s.replaceAll("(?i)<br\\s*/?>", "\n");
+        s = s.replaceAll("(?i)</p>\\s*<p[^>]*>", "\n");
+        s = s.replaceAll("<[^>]+>", "");
+        s = s.replace("&nbsp;", " ").replace("\u00A0", " ");
+        StringBuilder out = new StringBuilder(s.length());
+        for (String line : s.split("\n")) {
+            String t = line.strip();
+            if (t.isEmpty()) continue;
+            if (out.length() > 0) out.append('\n');
+            out.append(t);
+        }
+        return out.toString();
     }
 
     /** 解析目录页章节列表（兼容 HTML CSS/XPath、JSON API 与 JS 脚本规则），便于单测直接调用。 */
@@ -427,6 +500,7 @@ public final class OnlineBook {
         String finalCover = !raw.coverUrl.isBlank()
                 ? raw.coverUrl
                 : (existing != null && !existing.coverUrl().isBlank() ? existing.coverUrl() : hit.coverUrl());
+        String finalIntro = pickBestIntro(raw.intro, hit.intro(), existing != null ? existing.intro() : "");
         List<BookOrigin> finalOrigins = BookOrigin.mergeDistinct(
                 List.of(new BookOrigin(source.sourceKey(), source.name(), raw.detailUrl, finalCover)),
                 raw.origins);
@@ -434,10 +508,10 @@ public final class OnlineBook {
         BookStore.saveSource(targetDir, source);
         saveToc(targetDir, raw.chapters);
         BookStore.saveMeta(targetDir, raw.detailUrl, finalTitle, finalCover,
-                finalAuthor, source.sourceKey(), finalOrigins);
+                finalAuthor, source.sourceKey(), finalOrigins, finalIntro);
 
         Opened finalOpened = new Opened(source, raw.detailUrl, finalTitle, raw.chapters,
-                finalCover, finalAuthor, finalOrigins, targetDir);
+                finalCover, finalAuthor, finalIntro, finalOrigins, targetDir);
         TocStore.remember(finalOpened);
         return finalOpened;
     }
@@ -481,6 +555,7 @@ public final class OnlineBook {
         String finalTitle = !existing.title().isBlank() ? existing.title() : fetched.title;
         String finalAuthor = !existing.author().isBlank() ? existing.author() : fetched.author;
         String finalCover = !fetched.coverUrl.isBlank() ? fetched.coverUrl : coverHint;
+        String finalIntro = pickBestIntro(existing.intro(), fetched.intro, "");
         List<BookOrigin> finalOrigins = BookOrigin.mergeDistinct(
                 List.of(new BookOrigin(source.sourceKey(), source.name(), fetched.detailUrl, finalCover)),
                 fetched.origins);
@@ -488,14 +563,23 @@ public final class OnlineBook {
         BookStore.saveSource(bookDir, source);
         saveToc(bookDir, fetched.chapters);
         BookStore.saveMeta(bookDir, fetched.detailUrl, finalTitle, finalCover,
-                finalAuthor, source.sourceKey(), finalOrigins);
+                finalAuthor, source.sourceKey(), finalOrigins, finalIntro);
 
         Opened switched = new Opened(source, fetched.detailUrl, finalTitle, fetched.chapters,
-                finalCover, finalAuthor, finalOrigins, bookDir);
+                finalCover, finalAuthor, finalIntro, finalOrigins, bookDir);
         TocStore.remember(switched);
 
         int aligned = matchChapterIndex(switched.chapters, currentChapterTitle, currentChapterIndex);
         return new SwitchResult(switched, aligned);
+    }
+
+    private static String pickBestIntro(String... candidates) {
+        String best = "";
+        for (String c : candidates) {
+            String cleaned = cleanIntroText(c);
+            if (cleaned.length() > best.length()) best = cleaned;
+        }
+        return best;
     }
 
     /**

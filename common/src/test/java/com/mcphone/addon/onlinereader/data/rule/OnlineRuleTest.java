@@ -1634,5 +1634,24 @@ public class OnlineRuleTest {
         RuleEngine.Page tagPage = RuleEngine.Page.ofHtml("<div><span class=\"t\">玄幻</span></div>", "https://t.test/");
         eq(RuleEngine.eval(tagPage, ".missing@text||末世"), "末世", "|| 兜底中文字面量直接返回");
         eq(RuleEngine.eval(tagPage, "🔖标签：&&.t@text"), "🔖标签：玄幻", "&& 中的 Emoji 字面量正常拼接");
+
+        // 6. 书架简介持久化（BookStore.saveMeta/updateIntro/loadMeta）与 HTML 换行清洗
+        eq(OnlineBook.cleanIntroText("<p>第一行<br/>第二行&nbsp;测试</p><p>第三行</p>"),
+                "第一行\n第二行 测试\n第三行", "简介 HTML 换行与实体清洗正确");
+        Path introTmp = null;
+        try {
+            introTmp = Files.createTempDirectory("mcphone-intro-meta");
+            BookStore.saveMeta(introTmp, "https://b.test/1", "明日方舟：剧情小说", "", "淬墨", "s1", List.of(), "行走于泰拉大地上的故事");
+            BookStore.BookMeta loaded = BookStore.loadMeta(introTmp);
+            eq(loaded.intro(), "行走于泰拉大地上的故事", "saveMeta/loadMeta 正确持久化书籍简介");
+            BookStore.saveMeta(introTmp, "https://b.test/1", "明日方舟：剧情小说", "https://img.test/c.jpg", "淬墨", "s1", List.of());
+            eq(BookStore.loadMeta(introTmp).intro(), "行走于泰拉大地上的故事", "后续空简介 saveMeta 自动保留已有简介");
+            BookStore.updateIntro(introTmp, "更新后的完整简介");
+            eq(BookStore.loadMeta(introTmp).intro(), "更新后的完整简介", "updateIntro 正确刷新简介");
+        } catch (Exception e) {
+            check(false, "书架简介持久化测试不应抛异常: " + e);
+        } finally {
+            if (introTmp != null) BookStore.deleteBook(introTmp);
+        }
     }
 }

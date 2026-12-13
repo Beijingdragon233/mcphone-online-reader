@@ -87,6 +87,16 @@ final class Overlays {
 
         private void layoutContent(int top) {
             int innerW = sheetW - 12;
+            if (!fill) {
+                boolean tablet = Ui.isTablet(sw, sh);
+                int maxH = Math.max(60, Math.round(sh * (tablet ? 0.92f : 0.86f)));
+                int latestPref = content.preferredHeight(innerW);
+                if (latestPref != contentPref) {
+                    contentPref = latestPref;
+                    sheetH = Math.min(maxH, HANDLE_H + contentPref + 8);
+                    sheetY = sy + sh - sheetH;
+                }
+            }
             int avail = availContentH();
             int ch = fill ? avail : (pinHeight ? Math.min(contentPref, avail) : contentPref);
             int cy = top + HANDLE_H - Math.round(contentScroll.value());

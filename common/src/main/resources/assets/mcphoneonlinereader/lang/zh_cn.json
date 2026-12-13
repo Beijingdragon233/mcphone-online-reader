@@ -239,5 +239,9 @@
   "mcphoneonlinereader.source.browser_hint": "登录后点右上角 ✓ 同步 Cookie",
   "mcphoneonlinereader.source.browser_hint_short": "点 ✓ 同步 Cookie",
   "mcphoneonlinereader.source.cookie_synced": "已同步 %s 的会话 Cookie",
-  "mcphoneonlinereader.source.cookie_empty": "当前页无可同步的 Cookie（未登录或受 HttpOnly 限制）"
+  "mcphoneonlinereader.source.cookie_empty": "当前页无可同步的 Cookie（未登录或受 HttpOnly 限制）",
+  "mcphoneonlinereader.shelf.intro_heading": "简介",
+  "mcphoneonlinereader.shelf.intro_fetch": "获取简介",
+  "mcphoneonlinereader.shelf.intro_loading": "正在获取简介…",
+  "mcphoneonlinereader.shelf.intro_empty": "暂无简介"
 }
