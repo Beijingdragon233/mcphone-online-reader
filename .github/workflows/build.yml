@@ -1,0 +1,98 @@
+name: Build & Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  meta:
+    name: Resolve dependency versions
+    runs-on: ubuntu-latest
+    outputs:
+      dep_cache_key: ${{ steps.keys.outputs.dep_cache_key }}
+    steps:
+      - name: Compute upstream release tags
+        id: keys
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          AUTH=(-H "Accept: application/vnd.github+json" -H "Authorization: Bearer ${GH_TOKEN}")
+          MCPHONE_TAG=$(curl -fsSL "${AUTH[@]}" https://api.github.com/repos/Beijingdragon233/mcphone_fabric/releases/latest | jq -r '.tag_name // "none"')
+          MODERNUI_TAG=$(curl -fsSL "${AUTH[@]}" https://api.github.com/repos/Beijingdragon233/mcphone-modern-ui/releases/latest | jq -r '.tag_name // "none"')
+          KEY="${MCPHONE_TAG}-${MODERNUI_TAG}"
+          echo "dep_cache_key=${KEY}" >> "$GITHUB_OUTPUT"
+          echo "Dependency cache key: ${KEY}"
+
+  build:
+    name: ${{ matrix.target }}
+    needs: meta
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - 26.4-fabric
+          - 26.4-neoforge
+          - 26.3-neoforge
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Cache upstream dependency JARs
+        uses: actions/cache@v6
+        with:
+          path: platforms/${{ matrix.target }}/libs
+          key: deps-v1-${{ matrix.target }}-${{ needs.meta.outputs.dep_cache_key }}
+
+      - name: Fetch upstream dependency JARs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/fetch-deps.sh "${{ matrix.target }}"
+
+      - name: Build & Self-Test (${{ matrix.target }})
+        run: |
+          set -euo pipefail
+          T="${{ matrix.target }}"
+          VERSION=$(grep -E '^mod_version=' gradle.properties | cut -d= -f2- | tr -d '[:space:]')
+          MOD_ID=$(grep -E '^mod_id=' gradle.properties | cut -d= -f2- | tr -d '[:space:]')
+
+          (
+            cd "platforms/${T}"
+            chmod +x ./gradlew
+            ./gradlew check build --no-daemon
+          )
+
+          JAR="platforms/${T}/build/libs/${MOD_ID}-${T}-${VERSION}.jar"
+          if [ ! -f "$JAR" ]; then
+            echo "::error::Expected jar not found: ${JAR}"
+            ls -la "platforms/${T}/build/libs" || true
+            exit 1
+          fi
+
+          mkdir -p dist
+          cp "$JAR" dist/
+          ls -lh dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mcphone-online-reader-${{ matrix.target }}
+          path: dist/*.jar
+          retention-days: 14

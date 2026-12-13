@@ -1,0 +1,106 @@
+plugins {
+    id 'java-library'
+    id 'net.fabricmc.fabric-loom' version '1.19.7'
+}
+
+def repoRoot = file('../..')
+def repoPropsFile = new File(repoRoot, 'gradle.properties')
+if (!repoPropsFile.exists()) {
+    throw new GradleException("找不到 ${repoPropsFile.canonicalPath}")
+}
+
+def repoProps = new Properties()
+repoPropsFile.withReader('UTF-8') { repoProps.load(it) }
+['mod_id', 'mod_name', 'mod_license', 'mod_group_id', 'mod_version', 'mod_authors', 'mcphone_version', 'modernui_version'].each { k ->
+    if (!repoProps.containsKey(k)) throw new GradleException("工程根 gradle.properties 缺 ${k}")
+    ext[k] = repoProps.getProperty(k)
+}
+
+version = mod_version
+group = mod_group_id
+base { archivesName = "${mod_id}-26.4-fabric" }
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+sourceSets.main {
+    java.srcDir '../../common/src/main/java'
+    resources.srcDir '../../common/src/main/resources'
+}
+
+sourceSets.test {
+    java.srcDir '../../common/src/test/java'
+}
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+
+def libsDir = file('libs')
+def mcphoneJar = libsDir.isDirectory()
+        ? libsDir.listFiles()?.findAll { it.name.startsWith('mcphone-') && !it.name.startsWith('mcphone-modern-ui-') && it.name.endsWith('.jar') }?.sort { it.name }?.last()
+        : null
+if (mcphoneJar == null || !mcphoneJar.exists()) {
+    throw new GradleException("缺 MCphone 26.4-fabric jar，请放到 ${libsDir.absolutePath}")
+}
+
+def localModernUiJar = libsDir.isDirectory()
+        ? libsDir.listFiles()?.findAll { it.name.startsWith('mcphone-modern-ui-') && it.name.endsWith('.jar') }?.sort { it.name }?.last()
+        : null
+
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabric_version}"
+    compileOnly files(mcphoneJar)
+    testImplementation files(mcphoneJar)
+    if (localModernUiJar != null && localModernUiJar.exists()) {
+        compileOnly files(localModernUiJar)
+        testImplementation files(localModernUiJar)
+    } else {
+        compileOnly "com.mcphone.modernui:mcphone-modern-ui-26.4-fabric:${modernui_version}"
+        testImplementation "com.mcphone.modernui:mcphone-modern-ui-26.4-fabric:${modernui_version}"
+    }
+    testRuntimeOnly 'com.google.code.gson:gson:2.13.2'
+    testRuntimeOnly 'org.mozilla:rhino:1.9.2'
+}
+
+def generateFabricMetadata = tasks.register('generateFabricMetadata', ProcessResources) {
+    filteringCharset = 'UTF-8'
+    def replaceProperties = [
+            minecraft_version: minecraft_version,
+            loader_version   : loader_version,
+            mod_id           : mod_id,
+            mod_name         : mod_name,
+            mod_license      : mod_license,
+            mod_version      : mod_version,
+            mod_authors      : mod_authors,
+            mcphone_version  : mcphone_version,
+            modernui_version : modernui_version,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from 'src/main/templates'
+    into layout.buildDirectory.dir('generated/sources/fabricMetadata')
+}
+
+sourceSets.main.resources.srcDir generateFabricMetadata
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+def onlineRuleSelfTest = tasks.register('onlineRuleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the parser and Legado rule self-test without launching Minecraft.'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.mcphone.addon.onlinereader.data.rule.OnlineRuleTest'
+}
+
+tasks.named('check') {
+    dependsOn onlineRuleSelfTest
+}
+
+tasks.named('test') {
+    enabled = false
+}

@@ -1,0 +1,26 @@
+# Gradle
+.gradle/
+**/.gradle/
+build/
+**/build/
+dist/
+
+# External local dependency jars (fetched from GitHub Releases or placed into platforms/<target>/libs/)
+platforms/*/libs/*.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# Runtime / Logs / OS
+run/
+**/run/
+logs/
+**/logs/
+*.log
+.DS_Store
+Thumbs.db

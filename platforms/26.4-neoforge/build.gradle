@@ -1,0 +1,149 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.150'
+}
+
+def repoRoot = file('../..')
+def repoPropsFile = new File(repoRoot, 'gradle.properties')
+if (!repoPropsFile.exists()) {
+    throw new GradleException("找不到 ${repoPropsFile.canonicalPath}")
+}
+
+def repoProps = new Properties()
+repoPropsFile.withReader('UTF-8') { repoProps.load(it) }
+['mod_id', 'mod_name', 'mod_license', 'mod_group_id', 'mod_version', 'mod_authors', 'mcphone_version', 'modernui_version'].each { k ->
+    if (!repoProps.containsKey(k)) throw new GradleException("工程根 gradle.properties 缺 ${k}")
+    ext[k] = repoProps.getProperty(k)
+}
+
+version = mod_version
+group = mod_group_id
+base { archivesName = "${mod_id}-26.4-neoforge" }
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+neoForge {
+    version = project.neo_version
+
+    runs {
+        client { client() }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+        configureEach {
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+            logLevel = org.slf4j.event.Level.INFO
+        }
+    }
+
+    mods {
+        "${mod_id}" { sourceSet(sourceSets.main) }
+    }
+}
+
+sourceSets.main {
+    java.srcDir '../../common/src/main/java'
+    resources.srcDir '../../common/src/main/resources'
+}
+
+sourceSets.test {
+    java.srcDir '../../common/src/test/java'
+}
+
+configurations {
+    runtimeClasspath.extendsFrom localRuntime
+}
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+
+def libsDir = file('libs')
+def mcphoneJar = libsDir.isDirectory()
+        ? libsDir.listFiles()?.findAll { it.name.startsWith('mcphone-') && !it.name.startsWith('mcphone-modern-ui-') && it.name.endsWith('.jar') }?.sort { it.name }?.last()
+        : null
+if (mcphoneJar == null || !mcphoneJar.exists()) {
+    throw new GradleException("缺 MCphone 26.4-neoforge jar，请放到 ${libsDir.absolutePath}")
+}
+
+def localModernUiJar = libsDir.isDirectory()
+        ? libsDir.listFiles()?.findAll { it.name.startsWith('mcphone-modern-ui-') && it.name.endsWith('.jar') }?.sort { it.name }?.last()
+        : null
+
+dependencies {
+    components {
+        withModule('org.lwjgl:lwjgl-bom') {
+            allVariants {
+                withDependencyConstraints { constraints ->
+                    constraints.each { c ->
+                        if (c.group == 'org.lwjgl' && c.versionConstraint.requiredVersion) {
+                            def ver = c.versionConstraint.requiredVersion
+                            c.version {
+                                require('')
+                                prefer(ver)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    compileOnly files(mcphoneJar)
+    localRuntime files(mcphoneJar)
+    if (localModernUiJar != null && localModernUiJar.exists()) {
+        compileOnly files(localModernUiJar)
+        localRuntime files(localModernUiJar)
+    } else {
+        compileOnly "com.mcphone.modernui:mcphone-modern-ui-26.4-neoforge:${modernui_version}"
+        localRuntime "com.mcphone.modernui:mcphone-modern-ui-26.4-neoforge:${modernui_version}"
+    }
+    testRuntimeOnly 'com.google.code.gson:gson:2.13.2'
+    testRuntimeOnly 'org.mozilla:rhino:1.9.2'
+}
+
+var generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
+    filteringCharset = 'UTF-8'
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            neo_version            : neo_version,
+            neo_version_range      : neo_version_range,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+            mod_authors            : mod_authors,
+            mcphone_version        : mcphone_version,
+            modernui_version       : modernui_version,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from 'src/main/templates'
+    into 'build/generated/sources/modMetadata'
+}
+
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+var onlineRuleSelfTest = tasks.register('onlineRuleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the parser and Legado rule self-test without launching Minecraft.'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.mcphone.addon.onlinereader.data.rule.OnlineRuleTest'
+}
+
+tasks.named('check') {
+    dependsOn onlineRuleSelfTest
+}
+
+tasks.named('test') {
+    enabled = false
+}
