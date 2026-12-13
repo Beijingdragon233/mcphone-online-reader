@@ -29,7 +29,11 @@ enum Glyph {
     CHEV_R(ModernUiIcon.CHEVRON_RIGHT),
     TRASH(ModernUiIcon.TRASH),
     STOP(ModernUiIcon.STOP),
-    SHIELD(ModernUiIcon.SHIELD);
+    SHIELD(ModernUiIcon.SHIELD),
+    PAUSE(ModernUiIcon.PAUSE),
+    SETTINGS(ModernUiIcon.SETTINGS),
+    PLUS(ModernUiIcon.PLUS),
+    MINUS(ModernUiIcon.MINUS);
 
     static final int S = ModernUiIcon.DEFAULT_SIZE;
 

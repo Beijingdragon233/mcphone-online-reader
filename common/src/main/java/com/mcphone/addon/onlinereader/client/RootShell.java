@@ -1,5 +1,6 @@
 package com.mcphone.addon.onlinereader.client;
 
+import com.mcphone.addon.onlinereader.data.audio.AudiobookPlayer;
 import com.mcphone.modernui.api.motion.SmoothValue;
 import com.mcphone.modernui.api.render.AeroGraphics;
 import com.mcphone.modernui.api.theme.AeroPalette;
@@ -18,6 +19,7 @@ import java.util.List;
 final class RootShell extends AbstractModernWidget {
 
     static final int NAV_H = 22;
+    static final int MINI_H = 18;
     static final int RAIL_W = 22;
     private static final int RAIL_TOP = 10;
     private static final int RAIL_ITEM_H = 20;
@@ -25,17 +27,24 @@ final class RootShell extends AbstractModernWidget {
 
     private final List<TabPage> pages;
     private final Glyph[] glyphs;
+    private final Runnable onOpenAudiobook;
     private int selected;
     private boolean tablet;
+    private boolean miniVisible;
     private final SmoothValue railPos = new SmoothValue(0f, 18f);
 
     // 手机底部槽位缓存，用于点击命中
     private int[] slotX = new int[0];
     private int[] slotW = new int[0];
 
-    RootShell(List<TabPage> pages, Glyph[] glyphs) {
+    // 迷你听书控制条热区
+    private int miniX, miniY, miniW, miniH;
+    private int miniPlayX, miniStopX;
+
+    RootShell(List<TabPage> pages, Glyph[] glyphs, Runnable onOpenAudiobook) {
         this.pages = pages;
         this.glyphs = glyphs;
+        this.onOpenAudiobook = onOpenAudiobook;
     }
 
     int selectedIndex() {
@@ -86,10 +95,12 @@ final class RootShell extends AbstractModernWidget {
         if (width <= 0 || height <= 0) return;
         TabPage active = activePage();
         active.setTablet(tablet);
+        miniVisible = AudiobookPlayer.get().isActive();
+        int miniReserve = miniVisible ? MINI_H : 0;
         if (tablet) {
-            active.layout(x + RAIL_W, y, Math.max(20, width - RAIL_W), height);
+            active.layout(x + RAIL_W, y, Math.max(20, width - RAIL_W), Math.max(20, height - miniReserve));
         } else {
-            active.layout(x, y, width, Math.max(20, height - NAV_H));
+            active.layout(x, y, width, Math.max(20, height - NAV_H - miniReserve));
         }
     }
 
@@ -110,13 +121,56 @@ final class RootShell extends AbstractModernWidget {
             }
         }
 
+        boolean nowMini = AudiobookPlayer.get().isActive();
+        if (nowMini != miniVisible) {
+            relayoutActive();
+        }
+
         if (tablet) {
             activePage().render(g);
+            if (miniVisible) renderMiniPlayer(g);
             renderRail(g);
         } else {
             activePage().render(g);
+            if (miniVisible) renderMiniPlayer(g);
             renderBottomBar(g);
         }
+    }
+
+    private void renderMiniPlayer(AeroGraphics g) {
+        AudiobookPlayer.Snapshot snap = AudiobookPlayer.get().snapshot();
+        if (!snap.isActive()) return;
+        AeroPalette p = g.palette();
+        miniX = tablet ? (x + RAIL_W) : x;
+        miniW = tablet ? Math.max(20, width - RAIL_W) : width;
+        miniY = tablet ? (y + height - MINI_H) : (y + height - NAV_H - MINI_H);
+        miniH = MINI_H;
+
+        Ui.rect(g, miniX, miniY, miniW, miniH, Ui.surface(p));
+        Ui.hline(g, miniX, miniY, miniW, AeroPalette.withAlpha(p.accentColor(), 0x55));
+
+        int btnS = 14;
+        miniStopX = miniX + miniW - btnS - 2;
+        miniPlayX = miniStopX - btnS - 2;
+        int btnY = miniY + (miniH - btnS) / 2;
+
+        boolean playHov = g.hovered(miniPlayX, btnY, btnS, btnS);
+        g.fillRounded(miniPlayX, btnY, btnS, btnS, 4, playHov ? Ui.tonalStrong(p) : Ui.tonal(p));
+        (snap.isPlaying() ? Glyph.PAUSE : Glyph.PLAY).draw(g, miniPlayX + 3, btnY + 3, 8, p.accentColor());
+
+        boolean stopHov = g.hovered(miniStopX, btnY, btnS, btnS);
+        if (stopHov) g.fillRounded(miniStopX, btnY, btnS, btnS, 4, Ui.hover(p));
+        Glyph.CLOSE.draw(g, miniStopX + 3, btnY + 3, 8, stopHov ? p.textPrimary() : p.textSecondary());
+
+        int dotX = miniX + 5;
+        g.fillCircle(dotX, miniY + (miniH - 4) / 2, 4, snap.isPlaying() ? p.accentColor() : p.textSecondary());
+        int textX = dotX + 7;
+        int textW = Math.max(12, miniPlayX - textX - 4);
+        String label = snap.bookTitle();
+        if (!snap.chapterTitle().isBlank()) {
+            label = label + " · " + snap.chapterTitle();
+        }
+        Ui.text(g, Ui.fit(g, label, textW), textX, miniY + (miniH - Ui.LINE_H) / 2, p.textPrimary());
     }
 
     private void renderRail(AeroGraphics g) {
@@ -215,6 +269,23 @@ final class RootShell extends AbstractModernWidget {
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
         if (!visible || !enabled) return false;
+        if (miniVisible && mx >= miniX && mx < miniX + miniW && my >= miniY && my < miniY + miniH) {
+            if (button == ModernWidget.BUTTON_LEFT) {
+                if (mx >= miniStopX && mx < miniStopX + 14) {
+                    AudiobookPlayer.get().stop();
+                    relayoutActive();
+                    return true;
+                }
+                if (mx >= miniPlayX && mx < miniPlayX + 14) {
+                    AudiobookPlayer.get().togglePause();
+                    return true;
+                }
+                if (onOpenAudiobook != null) {
+                    onOpenAudiobook.run();
+                }
+            }
+            return true;
+        }
         if (tablet) {
             if (mx >= x && mx < x + RAIL_W && my >= y && my < y + height) {
                 if (button == ModernWidget.BUTTON_LEFT && my >= y + RAIL_TOP) {

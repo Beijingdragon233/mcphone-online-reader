@@ -159,6 +159,7 @@ public class OnlineRuleTest {
         rhinoRegExpAndRuleTemplateFixes();
         exploreCacheBookmarksAndSpreadTest();
         modBookSourceApiTest();
+        audiobookAndTtsTest();
 
         System.out.println();
         if (failures.isEmpty()) {
@@ -1940,5 +1941,175 @@ public class OnlineRuleTest {
             com.mcphone.addon.onlinereader.data.SourceAuthStore.configureStorage(null);
             if (tmp != null) BookStore.deleteBook(tmp);
         }
+    }
+
+    // ============================================================
+    //  27. 听书 / TTS 引擎、音频解码与有声书源测试
+    // ============================================================
+
+    static void audiobookAndTtsTest() {
+        // 1. TextSegmenter 分段：保留段落索引、过滤装饰线、长段落按句末标点切分
+        String longPara = "第一句话很长用来测试切分能力，".repeat(8) + "这里是句号收尾。" + "第二句紧接着出现，测试后半段切分。";
+        String body = "第一段短文本。\n***\n\n" + longPara + "\n第三段结尾！";
+        var segs = com.mcphone.addon.onlinereader.data.audio.TextSegmenter.segment("第一章 听书测试", body);
+        check(segs.size() >= 4, "TextSegmenter 应切出标题 + 多个正文片段");
+        eq(segs.get(0).text(), "第一章 听书测试", "首段为章节标题");
+        eq(segs.get(0).paragraphIndex(), -1, "章节标题段落索引为 -1");
+        eq(segs.get(1).text(), "第一段短文本。", "第 1 正文段保持完整");
+        eq(segs.get(1).paragraphIndex(), 0, "第 1 正文段索引为 0");
+        boolean hasSymbolOnly = segs.stream().anyMatch(s -> s.text().contains("***"));
+        check(!hasSymbolOnly, "纯符号装饰线不应进入朗读队列");
+        long dur1x = com.mcphone.addon.onlinereader.data.audio.TextSegmenter.estimateDurationMs("测试二十个汉字长度的估算时间。", 1.0f);
+        long dur2x = com.mcphone.addon.onlinereader.data.audio.TextSegmenter.estimateDurationMs("测试二十个汉字长度的估算时间。", 2.0f);
+        check(dur1x > dur2x && dur2x >= 600L, "语速翻倍时估算朗读时长应缩短且保持合理下限");
+
+        // 2. AudioDecoder：WAV 构建与解码、格式魔数嗅探、PCM 音量缩放、OLA 变速不变调
+        try {
+            byte[] wav = buildTestWav(16000, 1, 16000); // 1 秒 16kHz 单声道 WAV
+            eq(com.mcphone.addon.onlinereader.data.audio.AudioDecoder.detectFormat(wav, ""), "wav",
+                    "WAV RIFF/WAVE 魔数识别正确");
+            eq(com.mcphone.addon.onlinereader.data.audio.AudioDecoder.detectFormat(
+                    new byte[]{'O', 'g', 'g', 'S', 0, 0, 0, 0, 0, 0, 0, 0}, ""), "ogg", "OGG 魔数识别正确");
+            eq(com.mcphone.addon.onlinereader.data.audio.AudioDecoder.detectFormat(
+                    new byte[]{'I', 'D', '3', 3, 0, 0, 0, 0, 0, 0, 0, 0}, ""), "mp3", "MP3 ID3 魔数识别正确");
+
+            var decoded = com.mcphone.addon.onlinereader.data.audio.AudioDecoder.decode(wav, "wav", 0, 0);
+            eq(decoded.format().getSampleRate(), 16000f, "WAV 解码采样率正确");
+            eq(decoded.format().getChannels(), 1, "WAV 解码声道数正确");
+            check(Math.abs(decoded.durationMs() - 1000L) <= 20L, "1 秒 WAV 解码时长接近 1000ms: " + decoded.durationMs());
+
+            var faster = com.mcphone.addon.onlinereader.data.audio.AudioDecoder.timeStretch(decoded, 1.5f);
+            check(faster.durationMs() > 550L && faster.durationMs() < 780L,
+                    "1.5x OLA 变速后时长约 667ms: " + faster.durationMs());
+
+            byte[] srcPcm = new byte[]{(byte) 0xE8, 0x03, (byte) 0x18, (byte) 0xFC}; // +1000, -1000
+            byte[] dstPcm = new byte[4];
+            com.mcphone.addon.onlinereader.data.audio.AudioDecoder.scalePcm16Le(srcPcm, 0, 4, dstPcm, 0.5f);
+            short s0 = (short) ((dstPcm[1] << 8) | (dstPcm[0] & 0xFF));
+            short s1 = (short) ((dstPcm[3] << 8) | (dstPcm[2] & 0xFF));
+            eq((int) s0, 500, "PCM 软件音量 0.5x 正样点缩放正确");
+            eq((int) s1, -500, "PCM 软件音量 0.5x 负样点缩放正确");
+        } catch (Exception e) {
+            check(false, "AudioDecoder 测试不应抛异常: " + e);
+        }
+
+        // 3. HttpTtsClient 模板展开（URL 编码 + JSON 字符串转义）
+        String expandedUrl = com.mcphone.addon.onlinereader.data.audio.HttpTtsClient.expandUrlTemplate(
+                "http://127.0.0.1:8080/tts?text={{speakText}}&speed={{speed}}&v={{voice}}",
+                "你好 世界", 1.25f, "zh-CN", "wav");
+        check(expandedUrl.contains("speed=1.25") && expandedUrl.contains("v=zh-CN") && !expandedUrl.contains(" "),
+                "URL 模板正确展开并对文本进行 URL 编码");
+        String expandedJson = com.mcphone.addon.onlinereader.data.audio.HttpTtsClient.expandBodyTemplate(
+                "{\"text\":\"{{speakText}}\",\"speed\":{{speakSpeed}}}",
+                "他说\"你好\"\n再见", 1.5f, "v1", "wav");
+        check(expandedJson.contains("\\\"你好\\\"") && expandedJson.contains("\\n再见") && expandedJson.contains("1.50"),
+                "JSON 模板自动转义双引号与换行");
+
+        // 4. TtsPrefs 持久化、ModTtsRegistry 与原生有声 ModBookSource / Legado type==1 集成
+        Path tmp = null;
+        try {
+            tmp = Files.createTempDirectory("mcphone-audio-test");
+            Path ttsFile = tmp.resolve("tts.json");
+            com.mcphone.addon.onlinereader.data.audio.TtsPrefs.configureStorage(ttsFile);
+            com.mcphone.addon.onlinereader.data.audio.TtsPrefs.setEngineId(
+                    com.mcphone.addon.onlinereader.data.audio.TtsPrefs.ENGINE_HTTP_OPENAI);
+            com.mcphone.addon.onlinereader.data.audio.TtsPrefs.setSpeed(1.5f);
+            com.mcphone.addon.onlinereader.data.audio.TtsPrefs.setVolume(0.7f);
+            com.mcphone.addon.onlinereader.data.audio.TtsPrefs.updateHttpOpenAi(
+                    "http://127.0.0.1:8880/v1/audio/speech", "sk-demo", "kokoro", "zf_xiaoxiao", "wav");
+
+            // 重载验证持久化
+            com.mcphone.addon.onlinereader.data.audio.TtsPrefs.configureStorage(ttsFile);
+            eq(com.mcphone.addon.onlinereader.data.audio.TtsPrefs.engineId(), "http_openai", "TtsPrefs 持久化引擎 ID");
+            eq(com.mcphone.addon.onlinereader.data.audio.TtsPrefs.httpVoice(), "zf_xiaoxiao", "TtsPrefs 持久化音色");
+            check(Math.abs(com.mcphone.addon.onlinereader.data.audio.TtsPrefs.speed() - 1.5f) < 0.01f, "TtsPrefs 持久化语速");
+
+            // ModTtsRegistry 注册与合成调用
+            com.mcphone.addon.onlinereader.api.ModTtsRegistry.clearForTest();
+            byte[] stubWav = buildTestWav(16000, 1, 3200);
+            com.mcphone.addon.onlinereader.api.ModTtsRegistry.register(new com.mcphone.addon.onlinereader.api.ModTtsEngine() {
+                @Override public String id() { return "demo:voice"; }
+                @Override public String name() { return "示例模组语音"; }
+                @Override public List<Voice> voices() { return List.of(new Voice("v1", "清脆女声")); }
+                @Override public AudioClip synthesize(String text, Request request) {
+                    return AudioClip.wav(stubWav);
+                }
+            });
+            var regEngine = com.mcphone.addon.onlinereader.api.ModTtsRegistry.get("demo:voice");
+            check(regEngine != null && regEngine.voices().size() == 1, "ModTtsRegistry 正确注册与查找模组 TTS 引擎");
+            var clip = regEngine.synthesize("测试", new com.mcphone.addon.onlinereader.api.ModTtsEngine.Request("v1", 1.0f, 1.0f));
+            eq(clip.format(), "wav", "ModTtsEngine 返回 AudioClip 格式正确");
+
+            // 原生有声 ModBookSource（isAudioSource + fetchChapterAudio）
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.clearForTest();
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.configureStorage(tmp.resolve("mod_sources.json"));
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.register(new com.mcphone.addon.onlinereader.api.ModBookSource() {
+                @Override public String id() { return "demo:audiobook"; }
+                @Override public String name() { return "示例有声电台"; }
+                @Override public boolean isAudioSource() { return true; }
+                @Override public List<BookEntry> search(String keyword, int pageIndex) { return List.of(); }
+                @Override public BookDetail fetchDetail(String bookUrl) {
+                    return new BookDetail(bookUrl, "有声测试", "播音员", "", "",
+                            List.of(new ChapterEntry("第1集", "audio://ep/1")));
+                }
+                @Override public String fetchChapter(String chapterUrl) { return ""; }
+                @Override public AudioResource fetchChapterAudio(String chapterUrl) {
+                    return AudioResource.ofBytes(stubWav, "wav").withTranscript("第1集同步台词");
+                }
+            });
+            LegadoSource audioAdapter = com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.adapterByKey("mod://demo:audiobook");
+            check(audioAdapter != null && audioAdapter.isAudioSource(), "有声模组书源适配器 isAudioSource() == true");
+            OnlineBook.ChapterAudio fetchedAudio = OnlineBook.fetchChapterAudio(audioAdapter, new OnlineBook.Chapter("第1集", "audio://ep/1"));
+            check(fetchedAudio != null && fetchedAudio.hasContent(), "OnlineBook.fetchChapterAudio 正确路由至 ModBookSource");
+            eq(fetchedAudio.transcript(), "第1集同步台词", "有声章节可选同步文本透传正确");
+
+            // Legado 有声书源 JSON（bookSourceType == 1）
+            String legadoAudioJson = """
+                    {
+                      "bookSourceName": "测试有声站",
+                      "bookSourceUrl": "https://audio.test",
+                      "bookSourceType": 1,
+                      "searchUrl": "https://audio.test/s?q={{key}}",
+                      "exploreUrl": "热播::/hot"
+                    }
+                    """;
+            LegadoSource legadoAudio = LegadoSource.parse(legadoAudioJson).source();
+            check(legadoAudio != null && legadoAudio.isAudioSource() && legadoAudio.hasExplore(),
+                    "Legado bookSourceType == 1 识别为有声书源并支持发现页");
+            eq(com.mcphone.addon.onlinereader.data.audio.AudiobookPlayer.formatDuration(125_000L), "02:05",
+                    "AudiobookPlayer.formatDuration 格式化 mm:ss 正确");
+        } catch (Exception e) {
+            check(false, "audiobookAndTtsTest 不应抛异常: " + e);
+        } finally {
+            com.mcphone.addon.onlinereader.data.audio.TtsPrefs.configureStorage(null);
+            com.mcphone.addon.onlinereader.api.ModTtsRegistry.clearForTest();
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.clearForTest();
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.configureStorage(null);
+            if (tmp != null) BookStore.deleteBook(tmp);
+        }
+    }
+
+    private static byte[] buildTestWav(int sampleRate, int channels, int frames) {
+        int dataSize = frames * channels * 2;
+        byte[] wav = new byte[44 + dataSize];
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(wav).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.put((byte) 'R').put((byte) 'I').put((byte) 'F').put((byte) 'F');
+        bb.putInt(36 + dataSize);
+        bb.put((byte) 'W').put((byte) 'A').put((byte) 'V').put((byte) 'E');
+        bb.put((byte) 'f').put((byte) 'm').put((byte) 't').put((byte) ' ');
+        bb.putInt(16);
+        bb.putShort((short) 1); // PCM
+        bb.putShort((short) channels);
+        bb.putInt(sampleRate);
+        bb.putInt(sampleRate * channels * 2);
+        bb.putShort((short) (channels * 2));
+        bb.putShort((short) 16);
+        bb.put((byte) 'd').put((byte) 'a').put((byte) 't').put((byte) 'a');
+        bb.putInt(dataSize);
+        for (int i = 0; i < frames; i++) {
+            short sample = (short) Math.round(Math.sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 8000.0);
+            for (int c = 0; c < channels; c++) bb.putShort(sample);
+        }
+        return wav;
     }
 }

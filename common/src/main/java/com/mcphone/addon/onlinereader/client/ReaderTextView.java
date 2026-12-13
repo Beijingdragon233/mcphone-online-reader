@@ -2,6 +2,7 @@ package com.mcphone.addon.onlinereader.client;
 
 import com.mcphone.addon.onlinereader.data.OnlineTextLayout;
 import com.mcphone.addon.onlinereader.data.ReaderPrefs;
+import com.mcphone.addon.onlinereader.data.audio.AudiobookPlayer;
 import com.mcphone.modernui.api.component.AeroTextField;
 import com.mcphone.modernui.api.i18n.ModernI18n;
 import com.mcphone.modernui.api.input.ModernKeyCodes;
@@ -54,6 +55,7 @@ final class ReaderTextView extends AbstractModernWidget {
         void jumpToChapter(int chapterIndex);
         void openToc();
         void openTypography();
+        void openAudiobook();
         void toggleDayNight();
         void openSourceSwitcher();
         void refreshChapter();
@@ -66,6 +68,7 @@ final class ReaderTextView extends AbstractModernWidget {
     private final HostCallbacks callbacks;
     private final IntFunction<String> chapterTitleLookup;
     private final Widgets.Btn retryButton;
+    private final Widgets.Btn audioOpenBtn;
 
     // 浮动阅读 HUD
     private final SmoothValue menuAnim = new SmoothValue(0f, 16f);
@@ -76,6 +79,7 @@ final class ReaderTextView extends AbstractModernWidget {
     private final Widgets.IconBtn nextChapBtn;
     private final Widgets.Btn tocBtn;
     private final Widgets.Btn styleBtn;
+    private final Widgets.Btn listenBtn;
     private final Widgets.Btn searchBtn;
     private final Widgets.Btn bookmarkBtn;
     private final Widgets.Btn dayNightBtn;
@@ -93,8 +97,15 @@ final class ReaderTextView extends AbstractModernWidget {
     private Set<Integer> matchedLineSet = Set.of();
     private int activeMatchIdx = -1;
 
-    // 页眉书签点击热区
+    // 页眉书签与听书指示点击热区
     private int bmHitX, bmHitY, bmHitW, bmHitH;
+    private int audioHitX, audioHitY, audioHitW, audioHitH;
+
+    // 听书朗读同步高亮 & 纯有声章节态
+    private String activeBookKey = "";
+    private String spokenText = "";
+    private Set<Integer> spokenLineSet = Set.of();
+    private boolean audioOnlyChapter;
 
     private boolean sliderDragging;
     private float sliderValue;
@@ -135,6 +146,13 @@ final class ReaderTextView extends AbstractModernWidget {
                 callbacks::retryChapter
         ).style(Widgets.Btn.Style.FILLED).glyph(Glyph.REFRESH);
 
+        this.audioOpenBtn = new Widgets.Btn(
+                () -> AudiobookPlayer.get().snapshot().isPlaying()
+                        ? ModernI18n.tr("mcphoneonlinereader.audio.open_panel", "打开听书控制")
+                        : ModernI18n.tr("mcphoneonlinereader.audio.start_listen", "开始听书"),
+                callbacks::openAudiobook
+        ).style(Widgets.Btn.Style.FILLED).glyph(Glyph.PLAY);
+
         this.prevChapBtn = new Widgets.IconBtn(Glyph.CHEV_L, () -> {
             callbacks.prevChapter();
             syncSliderToChapter();
@@ -159,6 +177,16 @@ final class ReaderTextView extends AbstractModernWidget {
                     callbacks.openTypography();
                 }
         ).style(Widgets.Btn.Style.TONAL).glyph(Glyph.TYPE).pad(2);
+
+        this.listenBtn = new Widgets.Btn(
+                () -> AudiobookPlayer.get().snapshot().isForBook(activeBookKey)
+                        ? ModernI18n.tr("mcphoneonlinereader.audio.listening_short", "听书中")
+                        : ModernI18n.tr("mcphoneonlinereader.audio.listen_short", "听书"),
+                () -> {
+                    setMenuOpen(false);
+                    callbacks.openAudiobook();
+                }
+        ).style(Widgets.Btn.Style.TONAL).glyph(Glyph.PLAY).pad(2);
 
         this.searchBtn = new Widgets.Btn(
                 () -> ModernI18n.tr("mcphoneonlinereader.reader.find_short", "查找"),
@@ -213,10 +241,102 @@ final class ReaderTextView extends AbstractModernWidget {
     }
 
     void setBookContext(String bookTitle, int chapterIndex, int totalChapters) {
+        setBookContext("", bookTitle, chapterIndex, totalChapters);
+    }
+
+    void setBookContext(String bookKey, String bookTitle, int chapterIndex, int totalChapters) {
+        this.activeBookKey = bookKey == null ? "" : bookKey;
         this.bookTitle = bookTitle == null ? "" : bookTitle;
         this.chapterIndex = Math.max(0, chapterIndex);
         this.totalChapters = Math.max(1, totalChapters);
         syncSliderToChapter();
+    }
+
+    String chapterText() {
+        return chapterText;
+    }
+
+    void setAudioOnlyChapter(boolean audioOnly) {
+        this.audioOnlyChapter = audioOnly;
+        if (audioOnly) {
+            this.statusMessage = "";
+            this.failed = false;
+        }
+    }
+
+    /** 同步听书当前朗读片段高亮；{@code autoFollow == true} 时自动翻到该段所在页。 */
+    void setSpokenHighlight(String text, boolean autoFollow) {
+        String clean = text == null ? "" : text.trim();
+        if (clean.equals(this.spokenText) && (!autoFollow || !spokenLineSet.isEmpty())) {
+            return;
+        }
+        this.spokenText = clean;
+        recomputeSpokenHighlight(autoFollow);
+    }
+
+    private void recomputeSpokenHighlight(boolean autoFollow) {
+        if (spokenText.isEmpty() || lineTexts.isEmpty()) {
+            spokenLineSet = Set.of();
+            return;
+        }
+        String needle = stripForMatch(spokenText);
+        if (needle.length() < 2) {
+            spokenLineSet = Set.of();
+            return;
+        }
+        String probe = needle.length() > 14 ? needle.substring(0, 14) : needle;
+        String tailProbe = needle.length() > 14 ? needle.substring(needle.length() - 10) : "";
+
+        // 把连续行拼接起来定位跨行段落
+        int startLine = -1;
+        int endLine = -1;
+        StringBuilder joined = new StringBuilder();
+        int[] lineStartOffsets = new int[lineTexts.size()];
+        for (int i = 0; i < lineTexts.size(); i++) {
+            lineStartOffsets[i] = joined.length();
+            joined.append(stripForMatch(lineTexts.get(i)));
+        }
+        String hay = joined.toString();
+        int matchPos = hay.indexOf(probe);
+        if (matchPos >= 0) {
+            int matchEnd = matchPos + needle.length();
+            if (!tailProbe.isEmpty()) {
+                int tp = hay.indexOf(tailProbe, matchPos);
+                if (tp >= matchPos && tp - matchPos < needle.length() + 40) {
+                    matchEnd = tp + tailProbe.length();
+                }
+            }
+            for (int i = 0; i < lineTexts.size(); i++) {
+                int ls = lineStartOffsets[i];
+                int le = (i + 1 < lineTexts.size()) ? lineStartOffsets[i + 1] : hay.length();
+                if (le > matchPos && ls < matchEnd) {
+                    if (startLine < 0) startLine = i;
+                    endLine = i;
+                }
+            }
+        }
+        if (startLine < 0) {
+            spokenLineSet = Set.of();
+            return;
+        }
+        Set<Integer> hl = new HashSet<>();
+        for (int i = startLine; i <= endLine; i++) hl.add(i);
+        spokenLineSet = hl;
+        if (autoFollow) {
+            jumpToLine(startLine);
+        }
+    }
+
+    private static String stripForMatch(String s) {
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!Character.isWhitespace(c) && c != '\u3000') {
+                sb.append(Character.toLowerCase(c));
+            }
+        }
+        return sb.toString();
     }
 
     void setChapterContent(int version, String text, int page, boolean jumpToLast) {
@@ -224,6 +344,7 @@ final class ReaderTextView extends AbstractModernWidget {
         this.chapterText = text == null ? "" : text;
         this.currentPage = Math.max(0, page);
         this.jumpToLastOnLayout = jumpToLast;
+        this.audioOnlyChapter = false;
         this.statusMessage = "";
         this.failed = false;
         this.laidOutVersion = -1;
@@ -232,6 +353,7 @@ final class ReaderTextView extends AbstractModernWidget {
         this.matchedLines = List.of();
         this.matchedLineSet = Set.of();
         this.activeMatchIdx = -1;
+        this.spokenLineSet = Set.of();
         syncSliderToChapter();
     }
 
@@ -478,6 +600,9 @@ final class ReaderTextView extends AbstractModernWidget {
         if (searchBarOpen && !searchQuery.isEmpty()) {
             recomputeSearchMatches(false);
         }
+        if (!spokenText.isEmpty()) {
+            recomputeSpokenHighlight(false);
+        }
     }
 
     private static String extractPlainText(FormattedCharSequence seq) {
@@ -515,6 +640,8 @@ final class ReaderTextView extends AbstractModernWidget {
         super.layout(x, y, width, height);
         int bw = Math.min(width - 16, Math.max(48, retryButton.prefW() + 8));
         retryButton.layout(x + (width - bw) / 2, y + height / 2 + 8, bw, Widgets.BTN_H);
+        int abw = Math.min(width - 16, Math.max(64, audioOpenBtn.prefW() + 10));
+        audioOpenBtn.layout(x + (width - abw) / 2, y + height / 2 + 12, abw, Widgets.BTN_H);
         layoutMenuAt(currentMenuTopY());
         layoutSearchBar();
     }
@@ -542,7 +669,7 @@ final class ReaderTextView extends AbstractModernWidget {
     }
 
     private boolean isNarrowMenu() {
-        return width < 236;
+        return width < 268;
     }
 
     private int activeMenuHeight() {
@@ -572,37 +699,41 @@ final class ReaderTextView extends AbstractModernWidget {
 
         int toolsY = topY + 37;
         int gap = 3;
+        boolean listeningThis = AudiobookPlayer.get().snapshot().isForBook(activeBookKey);
+        listenBtn.style(listeningThis ? Widgets.Btn.Style.FILLED : Widgets.Btn.Style.TONAL);
+        Glyph listenGlyph = (listeningThis && AudiobookPlayer.get().snapshot().isPlaying()) ? Glyph.PAUSE : Glyph.PLAY;
+
         if (isNarrowMenu()) {
-            // 手机 & 中等宽度平板：首行 4 枚（目录 / 排版 / 查找 / 书签），次行 3 枚（日夜 / 换源 / 刷新）
+            // 手机 & 中等宽度平板：对称 4+4 双行（目录/排版/听书/查找 + 书签/日夜/换源/刷新）
             int qW = Math.max(18, (mw - gap * 3) / 4);
             int qLast = Math.max(18, mw - (qW + gap) * 3);
             boolean g1 = qW >= 44;
             tocBtn.glyph(g1 ? Glyph.TOC : null).pad(2);
             styleBtn.glyph(g1 ? Glyph.TYPE : null).pad(2);
+            listenBtn.glyph(g1 ? listenGlyph : null).pad(2);
             searchBtn.glyph(g1 ? Glyph.SEARCH : null).pad(2);
-            bookmarkBtn.glyph(g1 ? Glyph.CHECK : null).pad(2);
             tocBtn.layout(mx, toolsY, qW, Widgets.BTN_H);
             styleBtn.layout(mx + (qW + gap), toolsY, qW, Widgets.BTN_H);
-            searchBtn.layout(mx + (qW + gap) * 2, toolsY, qW, Widgets.BTN_H);
-            bookmarkBtn.layout(mx + (qW + gap) * 3, toolsY, qLast, Widgets.BTN_H);
+            listenBtn.layout(mx + (qW + gap) * 2, toolsY, qW, Widgets.BTN_H);
+            searchBtn.layout(mx + (qW + gap) * 3, toolsY, qLast, Widgets.BTN_H);
 
             int row2Y = toolsY + Widgets.BTN_H + gap;
-            int thirdW = Math.max(20, (mw - gap * 2) / 3);
-            int thirdLast = Math.max(20, mw - (thirdW + gap) * 2);
-            boolean g2 = thirdW >= 46;
-            dayNightBtn.glyph(g2 ? Glyph.CONTRAST : null).pad(2);
-            sourceBtn.glyph(g2 ? Glyph.GLOBE : null).pad(2);
-            refreshBtn.glyph(g2 ? Glyph.REFRESH : null).pad(2);
-            dayNightBtn.layout(mx, row2Y, thirdW, Widgets.BTN_H);
-            sourceBtn.layout(mx + thirdW + gap, row2Y, thirdW, Widgets.BTN_H);
-            refreshBtn.layout(mx + (thirdW + gap) * 2, row2Y, thirdLast, Widgets.BTN_H);
+            bookmarkBtn.glyph(g1 ? Glyph.CHECK : null).pad(2);
+            dayNightBtn.glyph(g1 ? Glyph.CONTRAST : null).pad(2);
+            sourceBtn.glyph(g1 ? Glyph.GLOBE : null).pad(2);
+            refreshBtn.glyph(g1 ? Glyph.REFRESH : null).pad(2);
+            bookmarkBtn.layout(mx, row2Y, qW, Widgets.BTN_H);
+            dayNightBtn.layout(mx + (qW + gap), row2Y, qW, Widgets.BTN_H);
+            sourceBtn.layout(mx + (qW + gap) * 2, row2Y, qW, Widgets.BTN_H);
+            refreshBtn.layout(mx + (qW + gap) * 3, row2Y, qLast, Widgets.BTN_H);
         } else {
-            // 宽屏单行 7 枚工具按钮
-            int cellW = Math.max(22, (mw - gap * 6) / 7);
-            int lastW = Math.max(22, mw - (cellW + gap) * 6);
+            // 宽屏单行 8 枚工具按钮
+            int cellW = Math.max(22, (mw - gap * 7) / 8);
+            int lastW = Math.max(22, mw - (cellW + gap) * 7);
             boolean showGlyph = cellW >= 46;
             tocBtn.glyph(showGlyph ? Glyph.TOC : null).pad(2);
             styleBtn.glyph(showGlyph ? Glyph.TYPE : null).pad(2);
+            listenBtn.glyph(showGlyph ? listenGlyph : null).pad(2);
             searchBtn.glyph(showGlyph ? Glyph.SEARCH : null).pad(2);
             bookmarkBtn.glyph(showGlyph ? Glyph.CHECK : null).pad(2);
             dayNightBtn.glyph(showGlyph ? Glyph.CONTRAST : null).pad(2);
@@ -610,11 +741,12 @@ final class ReaderTextView extends AbstractModernWidget {
             refreshBtn.glyph(showGlyph ? Glyph.REFRESH : null).pad(2);
             tocBtn.layout(mx, toolsY, cellW, Widgets.BTN_H);
             styleBtn.layout(mx + (cellW + gap), toolsY, cellW, Widgets.BTN_H);
-            searchBtn.layout(mx + (cellW + gap) * 2, toolsY, cellW, Widgets.BTN_H);
-            bookmarkBtn.layout(mx + (cellW + gap) * 3, toolsY, cellW, Widgets.BTN_H);
-            dayNightBtn.layout(mx + (cellW + gap) * 4, toolsY, cellW, Widgets.BTN_H);
-            sourceBtn.layout(mx + (cellW + gap) * 5, toolsY, cellW, Widgets.BTN_H);
-            refreshBtn.layout(mx + (cellW + gap) * 6, toolsY, lastW, Widgets.BTN_H);
+            listenBtn.layout(mx + (cellW + gap) * 2, toolsY, cellW, Widgets.BTN_H);
+            searchBtn.layout(mx + (cellW + gap) * 3, toolsY, cellW, Widgets.BTN_H);
+            bookmarkBtn.layout(mx + (cellW + gap) * 4, toolsY, cellW, Widgets.BTN_H);
+            dayNightBtn.layout(mx + (cellW + gap) * 5, toolsY, cellW, Widgets.BTN_H);
+            sourceBtn.layout(mx + (cellW + gap) * 6, toolsY, cellW, Widgets.BTN_H);
+            refreshBtn.layout(mx + (cellW + gap) * 7, toolsY, lastW, Widgets.BTN_H);
         }
     }
 
@@ -658,6 +790,7 @@ final class ReaderTextView extends AbstractModernWidget {
         int hdrY = y + 3;
 
         bmHitW = 0;
+        audioHitW = 0;
         if (!searchBarOpen) {
             int chapStartX = tx;
             if (showBackChevron) {
@@ -665,13 +798,14 @@ final class ReaderTextView extends AbstractModernWidget {
                 Glyph.BACK.draw(g, x + 5, y + 3, backHov ? textColor : subtleColor);
                 chapStartX = Math.max(tx, x + 17);
             }
-            // 右侧：[百分比] + [书签小标签]
-            boolean bookmarked = statusMessage.isEmpty() && callbacks.isCurrentBookmarked();
-            int bmW = 9;
-            int bmX = tx + totalW - bmW;
-            int bmY = y + 2;
-            boolean bmHov = !menuOpen && statusMessage.isEmpty() && g.hovered(bmX - 2, bmY - 1, bmW + 4, 12);
-            if (statusMessage.isEmpty()) {
+            // 右侧：[百分比] + [听书快捷图标(活跃时)] + [书签小标签]
+            boolean bookmarked = statusMessage.isEmpty() && !audioOnlyChapter && callbacks.isCurrentBookmarked();
+            int rightCursor = tx + totalW;
+            if (statusMessage.isEmpty() && !audioOnlyChapter) {
+                int bmW = 9;
+                int bmX = rightCursor - bmW;
+                int bmY = y + 2;
+                boolean bmHov = !menuOpen && g.hovered(bmX - 2, bmY - 1, bmW + 4, 12);
                 int ribbonColor = bookmarked
                         ? p.accentColor()
                         : (bmHov ? textColor : AeroPalette.withAlpha(subtleColor, 0x70));
@@ -680,14 +814,28 @@ final class ReaderTextView extends AbstractModernWidget {
                 bmHitY = bmY - 1;
                 bmHitW = bmW + 4;
                 bmHitH = 12;
+                rightCursor = bmX - 3;
             }
-            int pctRight = statusMessage.isEmpty() ? (bmX - 3) : (tx + totalW);
-            Ui.text(g, pctLabel, pctRight - pctW, hdrY, subtleColor);
-            Ui.text(g, g.ellipsize(chapName, Math.max(12, pctRight - pctW - 5 - chapStartX)), chapStartX, hdrY, subtleColor);
+            AudiobookPlayer.Snapshot aSnap = AudiobookPlayer.get().snapshot();
+            if (aSnap.isForBook(activeBookKey)) {
+                int aw = 11;
+                int ax = rightCursor - aw;
+                int ay = y + 2;
+                boolean aHov = !menuOpen && g.hovered(ax - 1, ay - 1, aw + 2, 12);
+                g.fillRounded(ax - 1, ay, aw + 2, 10, 5, aHov ? Ui.tonalStrong(p) : Ui.tonal(p));
+                (aSnap.isPlaying() ? Glyph.PAUSE : Glyph.PLAY).draw(g, ax + 1, ay + 1, 8, p.accentColor());
+                audioHitX = ax - 1;
+                audioHitY = ay - 1;
+                audioHitW = aw + 2;
+                audioHitH = 12;
+                rightCursor = ax - 3;
+            }
+            Ui.text(g, pctLabel, rightCursor - pctW, hdrY, subtleColor);
+            Ui.text(g, g.ellipsize(chapName, Math.max(12, rightCursor - pctW - 5 - chapStartX)), chapStartX, hdrY, subtleColor);
             Ui.hline(g, tx, y + HEADER_H, totalW, AeroPalette.withAlpha(textColor, 0x18));
         }
 
-        // 2. 正文 / 加载 / 错误态
+        // 2. 正文 / 有声章节卡片 / 加载 / 错误态
         if (!statusMessage.isEmpty()) {
             g.clipped(x + 2, topY, Math.max(0, width - 4), Math.max(1, botY - topY), () -> {
                 if (!failed) {
@@ -706,6 +854,8 @@ final class ReaderTextView extends AbstractModernWidget {
                 }
                 if (failed) retryButton.render(g);
             });
+        } else if (audioOnlyChapter) {
+            renderAudioOnlyCard(g, font, p, textColor, subtleColor, topY, botY, totalW);
         } else {
             ensureLayout(font);
             int lineH = font.lineHeight + ReaderPrefs.lineSpacingPixels();
@@ -794,6 +944,7 @@ final class ReaderTextView extends AbstractModernWidget {
                 nextChapBtn.render(g);
                 tocBtn.render(g);
                 styleBtn.render(g);
+                listenBtn.render(g);
                 searchBtn.render(g);
                 bookmarkBtn.render(g);
                 dayNightBtn.render(g);
@@ -801,6 +952,35 @@ final class ReaderTextView extends AbstractModernWidget {
                 refreshBtn.render(g);
             });
         }
+    }
+
+    private void renderAudioOnlyCard(AeroGraphics g, Font font, AeroPalette p, int textColor,
+                                     int subtleColor, int topY, int botY, int totalW) {
+        AudiobookPlayer.Snapshot snap = AudiobookPlayer.get().snapshot();
+        int cy = topY + Math.max(12, (botY - topY) / 2 - 36);
+        int cx = x + width / 2;
+        g.fillCircle(cx - 12, cy, 24, Ui.tonal(p));
+        (snap.isPlaying() && snap.isForBook(activeBookKey) ? Glyph.PAUSE : Glyph.PLAY)
+                .drawCentered(g, cx, cy + 12, p.accentColor());
+        cy += 30;
+        String title = ModernI18n.tr("mcphoneonlinereader.audio.audio_chapter_title", "有声书章节");
+        Ui.bold(g, title, cx - Ui.boldWidth(title) / 2, cy, textColor);
+        cy += 13;
+        String sub;
+        if (snap.isForBook(activeBookKey) && snap.durationMs() > 0) {
+            sub = AudiobookPlayer.formatDuration(snap.positionMs()) + " / " + AudiobookPlayer.formatDuration(snap.durationMs());
+        } else if (snap.isForBook(activeBookKey) && snap.state() == AudiobookPlayer.State.LOADING) {
+            sub = ModernI18n.tr("mcphoneonlinereader.audio.loading", "正在加载/合成语音…");
+        } else if (snap.isForBook(activeBookKey) && snap.state() == AudiobookPlayer.State.ERROR) {
+            sub = snap.errorMessage();
+        } else {
+            sub = ModernI18n.tr("mcphoneonlinereader.audio.audio_chapter_hint", "本章为原生音频流，点击下方按钮开始播放");
+        }
+        String fitted = g.ellipsize(sub, Math.max(24, totalW));
+        Ui.text(g, fitted, cx - font.width(fitted) / 2, cy, subtleColor);
+        int abw = Math.min(width - 16, Math.max(64, audioOpenBtn.prefW() + 10));
+        audioOpenBtn.layout(cx - abw / 2, cy + 14, abw, Widgets.BTN_H);
+        audioOpenBtn.render(g);
     }
 
     private void renderPageColumn(AeroGraphics g, Font font, int colX, int topY, int colW, int botY,
@@ -819,6 +999,10 @@ final class ReaderTextView extends AbstractModernWidget {
                     if (active) {
                         Ui.rect(g, colX - 2, dy - 1, 2, font.lineHeight + 2, p.accentColor());
                     }
+                } else if (!spokenLineSet.isEmpty() && spokenLineSet.contains(i)) {
+                    int hl = AeroPalette.withAlpha(p.accentColor(), 0x24);
+                    g.fillRounded(colX - 2, dy - 1, colW + 4, font.lineHeight + 2, 2, hl);
+                    Ui.rect(g, colX - 2, dy - 1, 2, font.lineHeight + 2, AeroPalette.withAlpha(p.accentColor(), 0xCC));
                 }
                 g.raw().text(font, lines.get(i), colX, dy, textColor, false);
                 dy += lineH;
@@ -901,6 +1085,7 @@ final class ReaderTextView extends AbstractModernWidget {
                 }
                 if (tocBtn.contains(mouseX, mouseY) && tocBtn.mouseClicked(mouseX, mouseY, button)) return true;
                 if (styleBtn.contains(mouseX, mouseY) && styleBtn.mouseClicked(mouseX, mouseY, button)) return true;
+                if (listenBtn.contains(mouseX, mouseY) && listenBtn.mouseClicked(mouseX, mouseY, button)) return true;
                 if (searchBtn.contains(mouseX, mouseY) && searchBtn.mouseClicked(mouseX, mouseY, button)) return true;
                 if (bookmarkBtn.contains(mouseX, mouseY) && bookmarkBtn.mouseClicked(mouseX, mouseY, button)) return true;
                 if (dayNightBtn.contains(mouseX, mouseY) && dayNightBtn.mouseClicked(mouseX, mouseY, button)) return true;
@@ -912,11 +1097,22 @@ final class ReaderTextView extends AbstractModernWidget {
             return true;
         }
 
+        if (!searchBarOpen && audioHitW > 0
+                && mouseX >= audioHitX && mouseX < audioHitX + audioHitW
+                && mouseY >= audioHitY && mouseY < audioHitY + audioHitH) {
+            callbacks.openAudiobook();
+            return true;
+        }
+
         if (!searchBarOpen && bmHitW > 0
                 && mouseX >= bmHitX && mouseX < bmHitX + bmHitW
                 && mouseY >= bmHitY && mouseY < bmHitY + bmHitH) {
             callbacks.toggleBookmark(currentExcerpt());
             return true;
+        }
+
+        if (audioOnlyChapter && statusMessage.isEmpty() && audioOpenBtn.contains(mouseX, mouseY)) {
+            return audioOpenBtn.mouseClicked(mouseX, mouseY, button);
         }
 
         if (failed && retryButton.contains(mouseX, mouseY)) {
@@ -967,12 +1163,14 @@ final class ReaderTextView extends AbstractModernWidget {
         r |= nextChapBtn.mouseReleased(mouseX, mouseY, button);
         r |= tocBtn.mouseReleased(mouseX, mouseY, button);
         r |= styleBtn.mouseReleased(mouseX, mouseY, button);
+        r |= listenBtn.mouseReleased(mouseX, mouseY, button);
         r |= searchBtn.mouseReleased(mouseX, mouseY, button);
         r |= bookmarkBtn.mouseReleased(mouseX, mouseY, button);
         r |= dayNightBtn.mouseReleased(mouseX, mouseY, button);
         r |= sourceBtn.mouseReleased(mouseX, mouseY, button);
         r |= refreshBtn.mouseReleased(mouseX, mouseY, button);
         r |= retryButton.mouseReleased(mouseX, mouseY, button);
+        r |= audioOpenBtn.mouseReleased(mouseX, mouseY, button);
         r |= searchPrevBtn.mouseReleased(mouseX, mouseY, button);
         r |= searchNextBtn.mouseReleased(mouseX, mouseY, button);
         r |= searchCloseBtn.mouseReleased(mouseX, mouseY, button);
@@ -1020,10 +1218,12 @@ final class ReaderTextView extends AbstractModernWidget {
         sliderDragging = false;
         previewChapter = -1;
         retryButton.onInputCancelled();
+        audioOpenBtn.onInputCancelled();
         prevChapBtn.onInputCancelled();
         nextChapBtn.onInputCancelled();
         tocBtn.onInputCancelled();
         styleBtn.onInputCancelled();
+        listenBtn.onInputCancelled();
         searchBtn.onInputCancelled();
         bookmarkBtn.onInputCancelled();
         dayNightBtn.onInputCancelled();

@@ -58,6 +58,31 @@ public final class OnlineBook {
     /** 一本书的目录条目 */
     public record Chapter(String title, String url) {}
 
+    /** 单章原生音频资源（来自有声书源或模组书源的原生听书流）。 */
+    public record ChapterAudio(
+            String audioUrl,
+            byte[] audioBytes,
+            String format,
+            Map<String, String> headers,
+            String transcript,
+            int sampleRate,
+            int channels
+    ) {
+        public ChapterAudio {
+            audioUrl = audioUrl == null ? "" : audioUrl.trim();
+            audioBytes = audioBytes == null ? new byte[0] : audioBytes;
+            format = format == null ? "" : format.trim().toLowerCase(Locale.ROOT);
+            headers = headers == null ? Map.of() : Map.copyOf(headers);
+            transcript = transcript == null ? "" : transcript;
+            sampleRate = sampleRate <= 0 ? 24000 : sampleRate;
+            channels = channels <= 0 ? 1 : channels;
+        }
+
+        public boolean hasContent() {
+            return !audioUrl.isEmpty() || audioBytes.length > 0;
+        }
+    }
+
     /** 换源结果：新的已打开书籍上下文 + 智能对齐后的目标章节索引。 */
     public record SwitchResult(Opened opened, int alignedChapterIndex) {}
 
@@ -857,6 +882,108 @@ public final class OnlineBook {
             SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.CHAPTER, e);
             throw e;
         }
+    }
+
+    /**
+     * 尝试获取单章原生音频资源（支持 {@link ModBookSource#fetchChapterAudio(String)} 与 Legado 有声书源 {@code bookSourceType == 1}）。
+     * <p>普通文字书源若不提供原生音频则返回 {@code null}，由播放器自动回退至 TTS 朗读。</p>
+     */
+    public static ChapterAudio fetchChapterAudio(LegadoSource src, Chapter chapter) throws IOException {
+        if (src == null || chapter == null) return null;
+        if (src.isModSource()) {
+            ModBookSource mod = ModBookSourceRegistry.getByKey(src.sourceKey());
+            if (mod == null) {
+                if (src.isAudioSource()) {
+                    throw new IOException("模组有声书源未注册或已卸载: " + src.name());
+                }
+                return null;
+            }
+            try {
+                ModBookSource.AudioResource res = mod.fetchChapterAudio(chapter.url());
+                if (res == null || !res.hasContent()) {
+                    if (src.isAudioSource()) {
+                        throw new IOException("有声书源未返回可播放音频");
+                    }
+                    return null;
+                }
+                SourceDiagnostics.recordSuccess(src.sourceKey());
+                return new ChapterAudio(res.audioUrl(), res.audioBytes(), res.format(),
+                        res.headers(), res.transcript(), res.sampleRate(), res.channels());
+            } catch (IOException e) {
+                if (src.isAudioSource()) {
+                    SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.CHAPTER, e);
+                    throw e;
+                }
+                return null;
+            } catch (Throwable t) {
+                if (src.isAudioSource()) {
+                    IOException ioe = new IOException("拉取有声章节异常: " + t.getMessage(), t);
+                    SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.CHAPTER, ioe);
+                    throw ioe;
+                }
+                return null;
+            }
+        }
+
+        if (!src.isAudioSource()) {
+            return null;
+        }
+
+        // Legado 有声书源（bookSourceType == 1）：解析 ruleContent.content 拿到音频直链 URL
+        String url = sanitizeRequestUrl(chapter.url());
+        Map<String, String> hdrs = LegadoJsRuntime.parseHeaderMap(resolveSourceHeader(src, url));
+        String contentRule = src.content().content();
+        if (contentRule == null || contentRule.isBlank()) {
+            if (looksLikeDirectAudioUrl(url)) {
+                SourceDiagnostics.recordSuccess(src.sourceKey());
+                return new ChapterAudio(url, new byte[0], "", hdrs, "", 24000, 1);
+            }
+            throw new IOException("有声书源缺少 ruleContent.content 规则");
+        }
+        try {
+            OnlineHttpClient.Response resp = fetchWithSource(src, url);
+            if (resp.status() >= 400) {
+                throw new SourceDiagnostics.HttpStatusException(resp.status(), resp.url());
+            }
+            RuleEngine.Page page = buildPage(resp.body(), resp.url());
+            String jsBaseUrl = LegadoJsRuntime.findUrlOptionComma(url) > 0 ? url : resp.url();
+            LegadoJsRuntime.EvalContext jsCtx = buildBookJsContext(src, jsBaseUrl);
+            String rawAudio = RuleEngine.eval(page, contentRule, jsCtx);
+            String resolved = extractFirstAudioUrl(resp.url(), rawAudio);
+            if (resolved.isBlank()) {
+                throw new IOException("有声书源未解析出有效音频直链");
+            }
+            SourceDiagnostics.recordSuccess(src.sourceKey());
+            return new ChapterAudio(resolved, new byte[0], "", hdrs, "", 24000, 1);
+        } catch (IOException e) {
+            SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.CHAPTER, e);
+            throw e;
+        }
+    }
+
+    private static boolean looksLikeDirectAudioUrl(String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        int q = lower.indexOf('?');
+        if (q >= 0) lower = lower.substring(0, q);
+        return lower.endsWith(".wav") || lower.endsWith(".ogg") || lower.endsWith(".mp3")
+                || lower.endsWith(".m4a") || lower.endsWith(".aac") || lower.endsWith(".flac");
+    }
+
+    private static String extractFirstAudioUrl(String baseUrl, String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        for (String line : raw.replace("\r\n", "\n").split("\n")) {
+            String t = line.trim();
+            if (t.isEmpty()) continue;
+            // 若带 Legado UrlOption（如 url,{"headers":...}），剥离选项部分取纯 URL
+            int optIdx = LegadoJsRuntime.findUrlOptionComma(t);
+            if (optIdx > 0) t = t.substring(0, optIdx).trim();
+            String resolved = OnlineSearch.normalizeSingleBookUrl(baseUrl, t);
+            if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
+                return resolved;
+            }
+        }
+        return "";
     }
 
     private static boolean looksLikeHtmlRule(String rule, String chunk) {

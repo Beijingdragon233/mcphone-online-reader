@@ -82,6 +82,29 @@ public interface ModBookSource {
     }
 
     // ============================================================
+    //  可选：原生有声书 / 音频章节能力
+    // ============================================================
+
+    /**
+     * 该书源是否属于有声书源（类似 Legado {@code bookSourceType == 1}）。
+     * <p>返回 {@code true} 时，书源列表与详情页会标注「有声」徽章，打开章节后可直接以听书模式播放。</p>
+     * <p>即使普通文字书源返回 {@code false}，也仍可覆写 {@link #fetchChapterAudio(String)} 为文字书提供可选的官方/定制音频朗读流。</p>
+     */
+    default boolean isAudioSource() {
+        return false;
+    }
+
+    /**
+     * 可选：拉取单章原生音频资源（后台线程调用）。
+     * <p>返回 {@code null} 表示该章节不提供原生音频，阅读器将自动回退至 TTS 语音合成朗读。</p>
+     *
+     * @param chapterUrl {@link ChapterEntry#chapterUrl()} 返回的章节标识或 URL
+     */
+    default AudioResource fetchChapterAudio(String chapterUrl) throws IOException {
+        return null;
+    }
+
+    // ============================================================
     //  可选：发现 / 书城榜单能力
     // ============================================================
 
@@ -212,6 +235,61 @@ public interface ModBookSource {
             intro = intro == null ? "" : intro.trim();
             coverUrl = coverUrl == null ? "" : coverUrl.trim();
             chapters = chapters == null ? List.of() : List.copyOf(chapters);
+        }
+    }
+
+    /**
+     * 单章原生音频资源（供有声书源或文字书的原生听书流返回）。
+     *
+     * @param audioUrl   远程音频直链 URL（支持 WAV / OGG / MP3）；与 {@code audioBytes} 二选一
+     * @param audioBytes 已拉取或本地合成的音频字节（支持 WAV / OGG / MP3 / 16-bit LE PCM）
+     * @param format     格式提示（{@code "wav"} / {@code "ogg"} / {@code "mp3"} / {@code "pcm"}；空串时自动嗅探）
+     * @param headers    抓取 {@code audioUrl} 所需附带的请求头（如 Referer / Cookie / Authorization）
+     * @param transcript 可选同步文本/台词（若非空，阅读器正文页将一并展示）
+     * @param sampleRate 仅 {@code format="pcm"} 时有效（如 24000 / 44100）
+     * @param channels   仅 {@code format="pcm"} 时有效（1 单声道 / 2 立体声）
+     */
+    record AudioResource(
+            String audioUrl,
+            byte[] audioBytes,
+            String format,
+            Map<String, String> headers,
+            String transcript,
+            int sampleRate,
+            int channels
+    ) {
+        public AudioResource {
+            audioUrl = audioUrl == null ? "" : audioUrl.trim();
+            audioBytes = audioBytes == null ? new byte[0] : audioBytes;
+            format = format == null ? "" : format.trim().toLowerCase(java.util.Locale.ROOT);
+            headers = headers == null ? Map.of() : Map.copyOf(headers);
+            transcript = transcript == null ? "" : transcript;
+            sampleRate = sampleRate <= 0 ? 24000 : sampleRate;
+            channels = channels <= 0 ? 1 : channels;
+        }
+
+        public static AudioResource ofUrl(String audioUrl) {
+            return new AudioResource(audioUrl, new byte[0], "", Map.of(), "", 24000, 1);
+        }
+
+        public static AudioResource ofUrl(String audioUrl, Map<String, String> headers) {
+            return new AudioResource(audioUrl, new byte[0], "", headers, "", 24000, 1);
+        }
+
+        public static AudioResource ofBytes(byte[] bytes, String format) {
+            return new AudioResource("", bytes, format, Map.of(), "", 24000, 1);
+        }
+
+        public static AudioResource ofPcm(byte[] pcm16Le, int sampleRate, int channels) {
+            return new AudioResource("", pcm16Le, "pcm", Map.of(), "", sampleRate, channels);
+        }
+
+        public AudioResource withTranscript(String text) {
+            return new AudioResource(audioUrl, audioBytes, format, headers, text, sampleRate, channels);
+        }
+
+        public boolean hasContent() {
+            return !audioUrl.isEmpty() || audioBytes.length > 0;
         }
     }
 }

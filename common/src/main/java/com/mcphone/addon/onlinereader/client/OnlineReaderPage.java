@@ -12,6 +12,7 @@ import com.mcphone.addon.onlinereader.data.ProgressStore;
 import com.mcphone.addon.onlinereader.data.ReaderPrefs;
 import com.mcphone.addon.onlinereader.data.SourceDiagnostics;
 import com.mcphone.addon.onlinereader.data.TocStore;
+import com.mcphone.addon.onlinereader.data.audio.AudiobookPlayer;
 import com.mcphone.addon.onlinereader.data.rule.LegadoSource;
 import com.mcphone.addon.onlinereader.data.rss.LegadoImportLink;
 import com.mcphone.addon.onlinereader.data.rss.RssArticle;
@@ -54,6 +55,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
     private static final int GLFW_KEY_SPACE = 32;
     private static final int GLFW_KEY_B = 66;
     private static final int GLFW_KEY_F = 70;
+    private static final int GLFW_KEY_L = 76;
     private static final int GLFW_MOD_CONTROL = 2;
     private static final int GLFW_MOD_ALT = 4;
     private static final int GLFW_KEY_PAGE_UP = 266;
@@ -86,6 +88,8 @@ public final class OnlineReaderPage extends ModernPhonePage {
     private int chapterLoadSeq;
     private ReaderTextView activeReaderView;
     private ImmersiveReaderHost activeReaderHost;
+    private int lastSyncedAudioChapter = -1;
+    private int lastSyncedAudioSegment = -1;
 
     public OnlineReaderPage() {
         super();
@@ -96,7 +100,8 @@ public final class OnlineReaderPage extends ModernPhonePage {
         this.sourcesTab = new SourcesTab(this);
         this.shell = new RootShell(
                 List.of(shelfTab, exploreTab, searchTab, rssTab, sourcesTab),
-                new Glyph[]{Glyph.SHELF, Glyph.GRID, Glyph.SEARCH, Glyph.RSS, Glyph.GLOBE});
+                new Glyph[]{Glyph.SHELF, Glyph.GRID, Glyph.SEARCH, Glyph.RSS, Glyph.GLOBE},
+                this::openAudiobookSheetFromMini);
         setRoot(buildRootPage());
     }
 
@@ -505,6 +510,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
                 tr("mcphoneonlinereader.page.cancel", "取消"),
                 tr("mcphoneonlinereader.page.delete", "删除"),
                 () -> {
+                    AudiobookPlayer.get().stopIfBook(cached.cacheKey());
                     OfflineCacheManager.cancel(cached.cacheKey());
                     BookmarkStore.clearBook(cached.cacheKey());
                     TocStore.forget(cached.cacheKey());
@@ -689,6 +695,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
                 }
             }
             @Override public void openTypography() { openTypographySheet(); }
+            @Override public void openAudiobook() { openAudiobookSheetFromReader(); }
             @Override public void toggleDayNight() {
                 ReaderPrefs.PaperTheme next = ReaderPrefs.toggleDayNight();
                 showToast(tr(next.i18nKey, next.fallbackName), 1.4f);
@@ -719,9 +726,11 @@ public final class OnlineReaderPage extends ModernPhonePage {
             }
         }, this::chapterName);
         if (book != null) {
-            textView.setBookContext(book.title, chapter, book.chapterCount());
+            textView.setBookContext(bookKey, book.title, chapter, book.chapterCount());
         }
         this.activeReaderView = textView;
+        this.lastSyncedAudioChapter = -1;
+        this.lastSyncedAudioSegment = -1;
 
         ImmersiveReaderHost hostWidget = new ImmersiveReaderHost(textView);
         this.activeReaderHost = hostWidget;
@@ -747,7 +756,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
 
     private void ensureChapter(boolean jumpToLastPage) {
         if (book == null || activeReaderView == null) return;
-        activeReaderView.setBookContext(book.title, chapter, book.chapterCount());
+        activeReaderView.setBookContext(bookKey, book.title, chapter, book.chapterCount());
         if (activeReaderHost != null) {
             activeReaderHost.syncCurrentChapter(chapter);
         }
@@ -758,6 +767,12 @@ public final class OnlineReaderPage extends ModernPhonePage {
         if (cached != null) {
             activeReaderView.setChapterContent(++chapterLoadSeq, cached, page, jumpToLastPage);
             prefetchUpcomingChapters(book, chapter);
+            return;
+        }
+
+        if (book.source != null && book.source.isAudioSource()) {
+            activeReaderView.setChapterContent(++chapterLoadSeq, "", 0, false);
+            activeReaderView.setAudioOnlyChapter(true);
             return;
         }
 
@@ -916,6 +931,68 @@ public final class OnlineReaderPage extends ModernPhonePage {
         showOverlay(new Overlays.Sheet(content));
     }
 
+    private void openAudiobookSheetFromReader() {
+        if (book == null) return;
+        AudiobookPlayer player = AudiobookPlayer.get();
+        AudiobookPlayer.Snapshot snap = player.snapshot();
+        String textHint = activeReaderView != null ? activeReaderView.chapterText() : null;
+        if (!snap.isForBook(bookKey) || snap.state() == AudiobookPlayer.State.STOPPED) {
+            player.start(book, chapter, textHint, 0);
+        }
+        final Overlays.Sheet[] ref = new Overlays.Sheet[1];
+        AudiobookSheet sheet = new AudiobookSheet(
+                book,
+                chapter,
+                textHint,
+                msg -> showToast(msg, 2.0f),
+                () -> { if (ref[0] != null) ref[0].dismiss(); });
+        ref[0] = new Overlays.Sheet(sheet);
+        showOverlay(ref[0]);
+    }
+
+    private void openAudiobookSheetFromMini() {
+        AudiobookPlayer.Snapshot snap = AudiobookPlayer.get().snapshot();
+        final Overlays.Sheet[] ref = new Overlays.Sheet[1];
+        AudiobookSheet sheet = new AudiobookSheet(
+                snap.book(),
+                snap.chapterIndex(),
+                null,
+                msg -> showToast(msg, 2.0f),
+                () -> { if (ref[0] != null) ref[0].dismiss(); });
+        ref[0] = new Overlays.Sheet(sheet);
+        showOverlay(ref[0]);
+    }
+
+    private void syncAudiobookWithReader() {
+        if (book == null || bookKey == null || activeReaderView == null) return;
+        AudiobookPlayer.Snapshot snap = AudiobookPlayer.get().snapshot();
+        if (!snap.isForBook(bookKey) || !snap.isActive()) {
+            activeReaderView.setSpokenHighlight("", false);
+            lastSyncedAudioChapter = -1;
+            lastSyncedAudioSegment = -1;
+            return;
+        }
+        int audioChap = snap.chapterIndex();
+        if (audioChap >= 0 && audioChap < book.chapterCount()
+                && audioChap != chapter && audioChap != lastSyncedAudioChapter) {
+            lastSyncedAudioChapter = audioChap;
+            lastSyncedAudioSegment = -1;
+            chapter = audioChap;
+            page = 0;
+            ensureChapter(false);
+            saveProgress();
+            return;
+        }
+        lastSyncedAudioChapter = audioChap;
+        if (audioChap == chapter && snap.mode() != AudiobookPlayer.Mode.NATIVE_AUDIO) {
+            boolean segChanged = snap.segmentIndex() != lastSyncedAudioSegment;
+            lastSyncedAudioSegment = snap.segmentIndex();
+            activeReaderView.setSpokenHighlight(snap.currentText(), segChanged);
+        } else {
+            activeReaderView.setSpokenHighlight("", false);
+        }
+    }
+
     private void saveProgress() {
         if (book != null && bookKey != null) {
             ProgressStore.set(bookKey, chapter, page);
@@ -1027,6 +1104,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
         public void tick() {
             if (tabletActive && sidebarOpen) sidebarToc.tick();
             textView.tick();
+            syncAudiobookWithReader();
         }
 
         @Override
@@ -1083,6 +1161,10 @@ public final class OnlineReaderPage extends ModernPhonePage {
             }
             if (!textView.isSearchOpen() && !ctrl && !alt && (keyCode == GLFW_KEY_B || keyCode == 'b')) {
                 toggleCurrentBookmark(textView.currentExcerpt());
+                return true;
+            }
+            if (!textView.isSearchOpen() && !ctrl && !alt && (keyCode == GLFW_KEY_L || keyCode == 'l')) {
+                openAudiobookSheetFromReader();
                 return true;
             }
             if (ModernKeyCodes.isEnter(keyCode, scanCode)) {

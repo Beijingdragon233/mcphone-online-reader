@@ -70,5 +70,9 @@ public final class AppPaths {
     public static Path modSourcesStateFile() {
         return ROOT.resolve("mod_sources.json");
     }
+
+    public static Path ttsPrefsFile() {
+        return ROOT.resolve("tts.json");
+    }
 }
 

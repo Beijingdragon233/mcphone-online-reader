@@ -178,7 +178,7 @@ public final class OnlineSearch {
         List<LegadoSource> runnable = new ArrayList<>(candidates.size());
         boolean jsReady = LegadoJsRuntime.isAvailable();
         for (LegadoSource src : candidates) {
-            if (src.type() != 0 && src.type() != 3) continue; // 跳过漫画/有声书源
+            if (src.type() != 0 && src.type() != 1 && src.type() != 3) continue; // 允许文本(0)/有声(1)/API(3)，跳过漫画(2)
             String su = src.searchUrl();
             if (!jsReady && (su.contains("@js:") || su.contains("<js>"))) continue;
             runnable.add(src);

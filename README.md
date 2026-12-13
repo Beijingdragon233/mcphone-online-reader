@@ -74,7 +74,17 @@ ModBookSourceRegistry.register(new ModBookSource() {
 内容写入实现类的全限定名（需提供无参构造函数），在线阅读器首次加载书源库时会自动发现并注册。
 
 - 可选覆写 `supportsExplore()` / `exploreCategories()` / `explore(...)` 接入 **「发现」书城**；
-- 可选覆写 `supportsLogin()` / `loginUrl()` / `loginUiJson()` / `onLoginUpdated(...)` 接入内置登录页与配置表单。
+- 可选覆写 `supportsLogin()` / `loginUrl()` / `loginUiJson()` / `onLoginUpdated(...)` 接入内置登录页与配置表单；
+- 可选覆写 `isAudioSource()` / `fetchChapterAudio(chapterUrl)` 接入 **原生有声书源或章节原生听书流**（支持 WAV / OGG / MP3 / 16-bit LE PCM 与可选同步文本）。
+
+## 听书与语音合成扩展 API（`ModTtsEngine`）
+
+阅读器内置后台听书播放器（关闭手机屏幕后仍可持续播放、支持自动翻页高亮、自动切章、倍速、音量与定时关闭），支持：
+
+1. **系统内置朗读（离线零配置）**：复用 Minecraft 原生 `Narrator`；
+2. **HTTP TTS (OpenAI 兼容 `/v1/audio/speech` & 自定义 HTTP 模板)**：可对接本地 Kokoro / CosyVoice / GPT-SoVITS / Fish-Speech / TTS-Server 或云端接口；
+3. **原生有声书源**：兼容 Legado `bookSourceType == 1` 与 `ModBookSource.fetchChapterAudio`；
+4. **第三方模组语音引擎（`ModTtsEngine`）**：通过 `ModTtsRegistry.register(...)` 或 `META-INF/services/com.mcphone.addon.onlinereader.api.ModTtsEngine` 注册自定义 TTS 引擎。
 
 ## 本地构建与自测
 

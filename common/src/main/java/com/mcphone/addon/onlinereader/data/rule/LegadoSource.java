@@ -38,7 +38,7 @@ public final class LegadoSource {
 
     private final String name;
     private final String url;
-    private final int type;              // 0 小说 1 漫画 2 论坛 3 API —— 本版只有 0/3 有意义
+    private final int type;              // 0 文本 1 音频 2 图片/漫画 3 文件/API
     private final boolean enabled;
     private final String group;
     private final String header;
@@ -122,8 +122,9 @@ public final class LegadoSource {
     public String exploreUrl() { return exploreUrl; }
     public String exploreBookUrl() { return exploreBookUrl; }
     public boolean isModSource() { return modSource; }
+    public boolean isAudioSource() { return type == 1; }
     public String description() { return description; }
-    public boolean hasExplore() { return modSource ? enabledExplore : (enabledExplore && !exploreUrl.isEmpty() && (type == 0 || type == 3)); }
+    public boolean hasExplore() { return modSource ? enabledExplore : (enabledExplore && !exploreUrl.isEmpty() && (type == 0 || type == 1 || type == 3)); }
     public boolean hasLoginSupport() { return modLoginSupport || !loginUi.isEmpty() || !loginUrl.isEmpty(); }
     public boolean hasLoginUrlHttp() { return loginUrl.startsWith("http://") || loginUrl.startsWith("https://"); }
     public RuleSet search() { return search; }
@@ -336,8 +337,17 @@ public final class LegadoSource {
                                             String group, String description,
                                             boolean supportsExplore, boolean supportsLogin,
                                             String loginUrl, String loginUi) {
+        return forModSource(sourceKey, name, url, group, description,
+                supportsExplore, supportsLogin, loginUrl, loginUi, false);
+    }
+
+    /** 为第三方模组注册的 {@code ModBookSource} 构建内部只读适配器（支持声明有声书源）。 */
+    public static LegadoSource forModSource(String sourceKey, String name, String url,
+                                            String group, String description,
+                                            boolean supportsExplore, boolean supportsLogin,
+                                            String loginUrl, String loginUi, boolean audioSource) {
         RuleSet empty = new RuleSet("", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
-        return new LegadoSource(name, url, 0, true,
+        return new LegadoSource(name, url, audioSource ? 1 : 0, true,
                 group, "", "", "", "", "", "",
                 loginUrl, loginUi, "",
                 supportsExplore, "", "",

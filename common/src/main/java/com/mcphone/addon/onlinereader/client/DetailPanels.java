@@ -1206,6 +1206,15 @@ final class DetailPanels {
                     nextPillX += mw + 4;
                 }
             }
+            if (selected.source.isAudioSource()) {
+                String audioTag = tr("mcphoneonlinereader.sources.audio_badge", "有声");
+                int auw = Ui.tw(audioTag) + 10;
+                if (nextPillX + auw <= ix + innerW) {
+                    g.fillRounded(nextPillX, pillY, auw, 12, 6, Ui.tonal(p));
+                    Ui.textCenter(g, audioTag, nextPillX + auw / 2, pillY + 2, p.accentColor());
+                    nextPillX += auw + 4;
+                }
+            }
             if (SourceAuthStore.hasSession(selected.source.sourceKey(), selected.source.url())) {
                 String authTag = tr("mcphoneonlinereader.login.status_on", "已登录");
                 int aw = Ui.tw(authTag) + 10;

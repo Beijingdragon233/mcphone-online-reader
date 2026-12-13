@@ -191,7 +191,8 @@ public final class ModBookSourceRegistry {
                 src.supportsExplore(),
                 src.supportsLogin(),
                 loginUrl,
-                loginUi
+                loginUi,
+                src.isAudioSource()
         );
     }
 

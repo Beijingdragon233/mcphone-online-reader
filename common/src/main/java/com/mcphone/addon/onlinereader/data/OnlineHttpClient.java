@@ -57,8 +57,12 @@ public final class OnlineHttpClient {
     /** 封面图片等二进制资源的默认上限（2 MB） */
     public static final int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
+    /** 有声书单章音频或长段语音的默认上限（32 MB） */
+    public static final int MAX_AUDIO_BYTES = 32 * 1024 * 1024;
+
     private static final int CONNECT_MS = 5_000;
     private static final int READ_MS = 8_000;
+    private static final int AUDIO_READ_MS = 25_000;
     private static final int MAX_REDIRECTS = 6;
 
     /** 默认 UA。不少小说站对空 UA 直接回 403，这是这类站点最常见的反爬下限 */
@@ -92,6 +96,15 @@ public final class OnlineHttpClient {
     private static final java.util.concurrent.atomic.AtomicBoolean COOKIE_FLUSH_SCHEDULED =
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final com.google.gson.Gson COOKIE_GSON = new com.google.gson.GsonBuilder().setPrettyPrinting().create();
+
+    /** 一次二进制资源抓取结果（音频流 / TTS 响应）。 */
+    public record BinaryResponse(int status, String url, String contentType, byte[] bytes) {
+        public BinaryResponse {
+            url = url == null ? "" : url;
+            contentType = contentType == null ? "" : contentType;
+            bytes = bytes == null ? new byte[0] : bytes;
+        }
+    }
 
     /** 一次抓取的结果（携带响应头供 Legado JS 规则读取 Location / Set-Cookie 等）。 */
     public record Response(int status, String url, String body, Map<String, List<String>> headers) {
@@ -306,6 +319,66 @@ public final class OnlineHttpClient {
         }
     }
 
+    /**
+     * 安全抓取音频二进制数据（支持 GET / POST，用于 HTTP TTS 合成与有声书音频直链下载）。后台线程专用。
+     */
+    public static BinaryResponse fetchBinary(String rawUrl, String method, String body,
+                                             Map<String, String> headers, int timeoutMs,
+                                             int maxBytes) throws IOException {
+        if (rawUrl == null || (!rawUrl.regionMatches(true, 0, "http://", 0, 7)
+                && !rawUrl.regionMatches(true, 0, "https://", 0, 8))) {
+            throw new IOException("非法音频请求 URL: " + rawUrl);
+        }
+        int cap = maxBytes <= 0 ? MAX_AUDIO_BYTES : Math.min(maxBytes, MAX_AUDIO_BYTES);
+        int effectiveTimeout = timeoutMs <= 0 ? AUDIO_READ_MS : Math.max(2_000, timeoutMs);
+        String url = rawUrl.trim();
+        String activeMethod = (method == null || method.isBlank()) ? "GET" : method.trim().toUpperCase(Locale.ROOT);
+        String activeBody = body;
+
+        for (int hops = 0; ; hops++) {
+            URI uri = toSafeUri(url);
+            String m = activeMethod;
+            String b = activeBody;
+            HttpRequest req = buildAudioRequest(uri, m, b, headers, effectiveTimeout, null);
+            HttpResponse<InputStream> resp = sendWithHttp1Fallback(req,
+                    () -> buildAudioRequest(uri, m, b, headers, effectiveTimeout, HttpClient.Version.HTTP_1_1), url);
+            int code = resp.statusCode();
+            rememberCookies(uri, resp.headers());
+
+            if (code >= 300 && code < 400) {
+                closeQuietly(resp.body());
+                String loc = resp.headers().firstValue("location").orElse(null);
+                if (loc == null || loc.isEmpty()) {
+                    throw new IOException("音频重定向缺少 Location: " + url);
+                }
+                if (hops >= MAX_REDIRECTS) {
+                    throw new IOException("音频重定向超过 " + MAX_REDIRECTS + " 跳: " + rawUrl);
+                }
+                url = resolve(url, loc);
+                if (code != 307 && code != 308 && "POST".equals(activeMethod)) {
+                    activeMethod = "GET";
+                    activeBody = null;
+                }
+                continue;
+            }
+
+            String contentType = resp.headers().firstValue("content-type").orElse("");
+            if (code < 200 || code >= 300) {
+                byte[] errBytes = readBody(resp.body(), resp.headers(), 4096);
+                String errText = new String(errBytes, StandardCharsets.UTF_8).replaceAll("\\s+", " ").trim();
+                if (errText.length() > 140) errText = errText.substring(0, 140) + "…";
+                throw new IOException("音频请求失败 HTTP " + code + (errText.isEmpty() ? "" : (": " + errText)));
+            }
+            long declared = resp.headers().firstValueAsLong("content-length").orElse(-1L);
+            if (declared > cap) {
+                closeQuietly(resp.body());
+                throw new IOException("音频体积超过上限 (" + declared + " > " + cap + "): " + url);
+            }
+            byte[] data = readBody(resp.body(), resp.headers(), cap);
+            return new BinaryResponse(code, url, contentType, data);
+        }
+    }
+
     /** 相对链接转绝对 */
     public static String resolve(String base, String href) {
         if (href == null || href.isEmpty()) return base;
@@ -432,6 +505,46 @@ public final class OnlineHttpClient {
                 .timeout(Duration.ofMillis(timeoutMs))
                 .GET();
         if (forceVersion != null) b.version(forceVersion);
+        for (Map.Entry<String, String> e : merged.entrySet()) {
+            b.header(e.getKey(), e.getValue());
+        }
+        return b.build();
+    }
+
+    private static HttpRequest buildAudioRequest(URI uri, String method, String body,
+                                                 Map<String, String> headers,
+                                                 int timeoutMs, HttpClient.Version forceVersion) {
+        Map<String, String> merged = new LinkedHashMap<>();
+        merged.put("User-Agent", DEFAULT_UA);
+        merged.put("Accept", "audio/wav,audio/ogg,audio/mpeg,audio/*,*/*;q=0.5");
+        merged.put("Accept-Encoding", "gzip, deflate");
+
+        String cookie = cookieForHost(uri.getHost());
+        if (cookie != null && !cookie.isEmpty()) {
+            merged.put("Cookie", cookie);
+        }
+        if (headers != null) {
+            applyCustomHeaders(merged, headers);
+        }
+
+        HttpRequest.Builder b = HttpRequest.newBuilder(uri)
+                .timeout(Duration.ofMillis(timeoutMs));
+        if (forceVersion != null) b.version(forceVersion);
+
+        if ("POST".equalsIgnoreCase(method)) {
+            String bodyStr = body == null ? "" : body;
+            if (!containsIgnoreCase(merged, "Content-Type")) {
+                String t = bodyStr.trim();
+                boolean json = (t.startsWith("{") && t.endsWith("}"))
+                        || (t.startsWith("[") && t.endsWith("]"));
+                merged.put("Content-Type", json
+                        ? "application/json; charset=UTF-8"
+                        : "application/x-www-form-urlencoded; charset=UTF-8");
+            }
+            b.POST(HttpRequest.BodyPublishers.ofByteArray(bodyStr.getBytes(StandardCharsets.UTF_8)));
+        } else {
+            b.GET();
+        }
         for (Map.Entry<String, String> e : merged.entrySet()) {
             b.header(e.getKey(), e.getValue());
         }
