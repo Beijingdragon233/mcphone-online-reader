@@ -1,5 +1,6 @@
 package com.mcphone.addon.onlinereader.client;
 
+import com.mcphone.addon.onlinereader.compat.ReaderPlatform;
 import com.mcphone.addon.onlinereader.data.OnlineTextLayout;
 import com.mcphone.addon.onlinereader.data.ReaderPrefs;
 import com.mcphone.addon.onlinereader.data.audio.AudiobookPlayer;
@@ -986,7 +987,7 @@ final class ReaderTextView extends AbstractModernWidget {
                 int msgColor = failed ? p.accentColor() : subtleColor;
                 for (FormattedCharSequence seq : wrapped) {
                     int lw = font.width(seq);
-                    g.raw().text(font, seq, x + (width - lw) / 2, sy, msgColor, false);
+                    ReaderPlatform.get().drawFormatted(font, g.raw(), seq, x + (width - lw) / 2, sy, msgColor);
                     sy += font.lineHeight + 2;
                 }
                 if (failed) retryButton.render(g);
@@ -1142,7 +1143,7 @@ final class ReaderTextView extends AbstractModernWidget {
                     g.fillRounded(colX - 2, dy - 1, colW + 4, font.lineHeight + 2, 2, hl);
                     Ui.rect(g, colX - 2, dy - 1, 2, font.lineHeight + 2, AeroPalette.withAlpha(p.accentColor(), 0xCC));
                 }
-                g.raw().text(font, lines.get(i), colX, dy, textColor, false);
+                ReaderPlatform.get().drawFormatted(font, g.raw(), lines.get(i), colX, dy, textColor);
                 dy += lineH;
             }
         });

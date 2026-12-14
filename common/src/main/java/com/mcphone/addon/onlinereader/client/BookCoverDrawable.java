@@ -1,9 +1,9 @@
 package com.mcphone.addon.onlinereader.client;
 
+import com.mcphone.addon.onlinereader.compat.ReaderPlatform;
 import com.mcphone.addon.onlinereader.data.BookOrigin;
 import com.mcphone.modernui.api.render.AeroGraphics;
 import com.mcphone.modernui.api.theme.AeroPalette;
-import com.mcphone.modernui.platform.ModernUiPlatform;
 
 import java.util.List;
 
@@ -100,7 +100,7 @@ final class BookCoverDrawable {
             int iy = y + inset;
             int iw = Math.max(1, w - inset * 2);
             int ih = Math.max(1, h - inset * 2);
-            ModernUiPlatform.blitTinted(g.raw(), tex.id(),
+            ReaderPlatform.get().blitTinted(g.raw(), tex.id(),
                     ix, iy, 0f, 0f, iw, ih,
                     tex.width(), tex.height(), tex.width(), tex.height(), 0xFFFFFFFF);
 
@@ -121,7 +121,7 @@ final class BookCoverDrawable {
             UiTextures.Tex defTex = UiTextures.defaultCover(coverVariantFor(title));
             if (defTex != null) {
                 // 高分编辑风默认精装书封（自带抗锯齿圆角、纸纹、烫金细框与书脊压痕）
-                ModernUiPlatform.blitTinted(g.raw(), defTex.id(),
+                ReaderPlatform.get().blitTinted(g.raw(), defTex.id(),
                         x, y, 0f, 0f, w, h,
                         defTex.width(), defTex.height(), defTex.width(), defTex.height(), 0xFFFFFFFF);
             } else {

@@ -1,17 +1,14 @@
 package com.mcphone.addon.onlinereader.client;
 
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
-import com.mcphone.modernui.platform.ModernUiPlatform;
+import com.mcphone.addon.onlinereader.compat.ReaderPlatform;
 import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.Minecraft;
-import net.minecraft.resources.Identifier;
-import net.minecraft.server.packs.resources.Resource;
 
 import java.io.InputStream;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -30,7 +27,8 @@ final class UiTextures {
     static final int GLYPH_ATLAS_COLS = 8;
     static final int GLYPH_CELL = 64;
 
-    record Tex(Identifier id, int width, int height) {}
+    /** {@code id} 的实际类型由 {@link ReaderPlatform#id(String, String)} 决定，common 不关心。 */
+    record Tex(Object id, int width, int height) {}
 
     private static final Map<String, Tex> CACHE = new HashMap<>();
     private static final Set<String> FAILED = new HashSet<>();
@@ -82,9 +80,10 @@ final class UiTextures {
             return null;
         }
 
-        Identifier dynId = Identifier.fromNamespaceAndPath(OnlineReaderAddon.MODID, "ui_linear/" + key);
+        ReaderPlatform platform = ReaderPlatform.get();
+        Object dynId = platform.id(OnlineReaderAddon.MODID, "ui_linear/" + key);
         try {
-            ModernUiPlatform.registerLinearTexture(mc, dynId, img);
+            platform.registerLinearTexture(mc, dynId, img);
             Tex tex = new Tex(dynId, w, h);
             CACHE.put(key, tex);
             return tex;
@@ -100,13 +99,8 @@ final class UiTextures {
         // 1. 优先读取 Minecraft ResourceManager（允许资源包覆盖）
         try {
             if (mc.getResourceManager() != null) {
-                Identifier resId = Identifier.fromNamespaceAndPath(OnlineReaderAddon.MODID, assetPath);
-                Optional<Resource> res = mc.getResourceManager().getResource(resId);
-                if (res.isPresent()) {
-                    try (InputStream in = res.get().open()) {
-                        return NativeImage.read(in);
-                    }
-                }
+                NativeImage fromPack = ReaderPlatform.get().loadResourceImage(mc, OnlineReaderAddon.MODID, assetPath);
+                if (fromPack != null) return fromPack;
             }
         } catch (Throwable ignored) {
         }

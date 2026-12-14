@@ -24,6 +24,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 
 sourceSets.main {
     java.srcDir '../../common/src/main/java'
+    java.srcDir '../../compat/mc264/src/main/java'
     resources.srcDir '../../common/src/main/resources'
 }
 

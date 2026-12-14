@@ -1,0 +1,80 @@
+apply from: '../../gradle/reader-common.gradle'
+
+configurations {
+    runtimeClasspath.extendsFrom localRuntime
+}
+
+neoForge {
+    version = project.neo_version
+
+    runs {
+        client { client() }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+        configureEach {
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+            logLevel = org.slf4j.event.Level.INFO
+        }
+    }
+
+    mods {
+        "${mod_id}" { sourceSet(sourceSets.main) }
+    }
+}
+
+dependencies {
+    components {
+        // 与上游 modern-ui 相同：放宽 lwjgl-bom 的 require，避免 Gradle 9 与 26.3+ 的 mojang 约束冲突。
+        withModule('org.lwjgl:lwjgl-bom') {
+            allVariants {
+                withDependencyConstraints { constraints ->
+                    constraints.each { c ->
+                        if (c.group == 'org.lwjgl' && c.versionConstraint.requiredVersion) {
+                            def ver = c.versionConstraint.requiredVersion
+                            c.version {
+                                require('')
+                                prefer(ver)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    compileOnly files(mcphoneJar)
+    localRuntime files(mcphoneJar)
+    compileOnly files(modernUiJar)
+    localRuntime files(modernUiJar)
+    testImplementation files(mcphoneJar)
+    testRuntimeOnly 'com.google.code.gson:gson:2.13.2'
+    testRuntimeOnly 'org.mozilla:rhino:1.9.2'
+}
+
+def generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
+    filteringCharset = 'UTF-8'
+    // 新平台壳的 gradle.properties 从 modern-ui 复制，未必带 minecraft_version_range；缺省锁定当前大版本。
+    def mcRange = (findProperty('minecraft_version_range') ?: "[${minecraft_version}]").toString()
+    def replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: mcRange,
+            neo_version            : neo_version,
+            neo_version_range      : neo_version_range,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+            mod_authors            : mod_authors,
+            mcphone_version        : mcphone_version,
+            modernui_version       : modernui_version,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from '../../gradle/templates/neoforge'
+    into layout.buildDirectory.dir('generated/sources/modMetadata')
+}
+
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata

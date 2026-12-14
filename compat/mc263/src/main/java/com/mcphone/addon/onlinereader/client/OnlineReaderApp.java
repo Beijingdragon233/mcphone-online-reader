@@ -1,17 +1,20 @@
 package com.mcphone.addon.onlinereader.client;
 
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
-import com.mcphone.modernui.platform.ModernUiPlatform;
+import com.mcphone.addon.onlinereader.compat.ReaderPlatform;
 import com.november.mcphone.api.client.app.IPhoneApp;
 import com.november.mcphone.api.client.ui.IPhonePage;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
+/**
+ * 26.4 桌面 App 壳：{@code Identifier} + {@code GuiGraphicsExtractor}。业务逻辑全部在 common。
+ */
 public final class OnlineReaderApp implements IPhoneApp {
     @Override
     public Identifier getId() {
-        return Identifier.fromNamespaceAndPath(OnlineReaderAddon.MODID, "reader");
+        return (Identifier) ReaderPlatform.get().id(OnlineReaderAddon.MODID, "reader");
     }
 
     @Override
@@ -21,14 +24,14 @@ public final class OnlineReaderApp implements IPhoneApp {
 
     @Override
     public Identifier getIconTexture() {
-        return Identifier.fromNamespaceAndPath(OnlineReaderAddon.MODID, "textures/app/reader.png");
+        return (Identifier) ReaderPlatform.get().id(OnlineReaderAddon.MODID, "textures/app/reader.png");
     }
 
     @Override
     public void renderIcon(GuiGraphicsExtractor g, int x, int y, int size, float partialTick) {
         UiTextures.Tex tex = UiTextures.appIcon();
         if (tex != null) {
-            ModernUiPlatform.blitTinted(g, tex.id(),
+            ReaderPlatform.get().blitTinted(g, tex.id(),
                     x, y, 0f, 0f, size, size,
                     tex.width(), tex.height(), tex.width(), tex.height(), 0xFFFFFFFF);
             return;
@@ -60,5 +63,3 @@ public final class OnlineReaderApp implements IPhoneApp {
         return "1.0.0";
     }
 }
-
-

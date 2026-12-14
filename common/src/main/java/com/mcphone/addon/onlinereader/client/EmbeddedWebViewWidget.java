@@ -1,13 +1,13 @@
 package com.mcphone.addon.onlinereader.client;
 
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
+import com.mcphone.addon.onlinereader.compat.ReaderPlatform;
 import com.mcphone.modernui.api.i18n.ModernI18n;
 import com.mcphone.modernui.api.input.ModernKeyCodes;
 import com.mcphone.modernui.api.render.AeroGraphics;
 import com.mcphone.modernui.api.theme.AeroPalette;
 import com.mcphone.modernui.api.widget.AbstractModernWidget;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 import java.lang.reflect.Method;
 import java.util.function.Predicate;
@@ -261,9 +261,9 @@ final class EmbeddedWebViewWidget extends AbstractModernWidget implements AutoCl
             scale = Math.max(1.0, mc.getWindow().getGuiScale());
         }
         int targetW = (int) Math.round(guiW * scale);
-        int vw = Math.clamp(Math.max(MIN_VIRTUAL_W, targetW), MIN_VIRTUAL_W, MAX_VIRTUAL_W);
+        int vw = clampInt(Math.max(MIN_VIRTUAL_W, targetW), MIN_VIRTUAL_W, MAX_VIRTUAL_W);
         int vh = (int) Math.round(vw * (guiH / (double) guiW));
-        vh = Math.clamp(vh, MIN_VIRTUAL_H, MAX_VIRTUAL_H);
+        vh = clampInt(vh, MIN_VIRTUAL_H, MAX_VIRTUAL_H);
         this.pixelW = vw;
         this.pixelH = vh;
     }
@@ -335,14 +335,23 @@ final class EmbeddedWebViewWidget extends AbstractModernWidget implements AutoCl
 
     private int toPxX(double mx) {
         if (width <= 0) return 0;
-        double norm = Math.clamp((mx - x) / (double) width, 0.0, 1.0);
+        double norm = clampDouble((mx - x) / (double) width, 0.0, 1.0);
         return (int) Math.round(norm * pixelW);
     }
 
     private int toPxY(double my) {
         if (height <= 0) return 0;
-        double norm = Math.clamp((my - y) / (double) height, 0.0, 1.0);
+        double norm = clampDouble((my - y) / (double) height, 0.0, 1.0);
         return (int) Math.round(norm * pixelH);
+    }
+
+    // Math.clamp 是 Java 21 API；common 需要同时编译到 Java 17（1.20.1）。
+    private static int clampInt(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static double clampDouble(double value, double min, double max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     @Override
@@ -447,7 +456,7 @@ final class EmbeddedWebViewWidget extends AbstractModernWidget implements AutoCl
         onFocusChanged(true);
         int px = toPxX(mx);
         int py = toPxY(my);
-        pressedButtons |= (1 << Math.clamp(button, 0, 7));
+        pressedButtons |= (1 << clampInt(button, 0, 7));
         try {
             b.mouseMove.invoke(handle, px, py);
             b.mousePress.invoke(handle, px, py, button);
@@ -470,7 +479,7 @@ final class EmbeddedWebViewWidget extends AbstractModernWidget implements AutoCl
 
     @Override
     public boolean mouseReleased(double mx, double my, int button) {
-        int mask = 1 << Math.clamp(button, 0, 7);
+        int mask = 1 << clampInt(button, 0, 7);
         if ((pressedButtons & mask) == 0) return false;
         pressedButtons &= ~mask;
         Bridge b = Bridge.get();
@@ -498,13 +507,7 @@ final class EmbeddedWebViewWidget extends AbstractModernWidget implements AutoCl
 
     private static int currentWheelModifiers() {
         try {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc == null) return 0;
-            int mods = 0;
-            if (mc.hasShiftDown()) mods |= 1;
-            if (mc.hasControlDown()) mods |= 2;
-            if (mc.hasAltDown()) mods |= 4;
-            return mods;
+            return ReaderPlatform.get().wheelModifiers();
         } catch (Throwable ignored) {
             return 0;
         }
@@ -672,7 +675,7 @@ final class EmbeddedWebViewWidget extends AbstractModernWidget implements AutoCl
             this.createUrl = api.getMethod("create", String.class, int.class, int.class, boolean.class, Predicate.class);
             this.createHtml = api.getMethod("createHtml", String.class, String.class, int.class, int.class, boolean.class, Predicate.class);
 
-            this.render = view.getMethod("render", GuiGraphicsExtractor.class, int.class, int.class, int.class, int.class);
+            this.render = findRenderMethod(view);
             this.resize = view.getMethod("resize", int.class, int.class);
             this.loadUrl = view.getMethod("loadUrl", String.class);
             this.loadHtml = view.getMethod("loadHtml", String.class, String.class);
@@ -700,6 +703,26 @@ final class EmbeddedWebViewWidget extends AbstractModernWidget implements AutoCl
             this.charTyped = view.getMethod("charTyped", char.class, int.class);
             this.setFocus = view.getMethod("setFocus", boolean.class);
             this.close = view.getMethod("close");
+        }
+
+        /**
+         * 浏览器模组的渲染入口在各 MC 版本上分别接收 {@code GuiGraphics} / {@code PhoneGraphics} /
+         * {@code GuiGraphicsExtractor}。这里不再写死画布类型，而是匹配唯一稳定的形状：
+         * {@code render(canvas, int x, int y, int width, int height)}。
+         */
+        private static Method findRenderMethod(Class<?> view) throws NoSuchMethodException {
+            for (Method candidate : view.getMethods()) {
+                if (!"render".equals(candidate.getName())) continue;
+                Class<?>[] params = candidate.getParameterTypes();
+                if (params.length == 5
+                        && params[1] == int.class
+                        && params[2] == int.class
+                        && params[3] == int.class
+                        && params[4] == int.class) {
+                    return candidate;
+                }
+            }
+            throw new NoSuchMethodException("IEmbeddedWebView.render(<canvas>, int, int, int, int)");
         }
 
         static Bridge get() {

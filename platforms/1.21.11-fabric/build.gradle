@@ -1,0 +1,6 @@
+plugins {
+    id 'java-library'
+    id 'fabric-loom' version '1.17.20'
+}
+
+apply from: '../../gradle/reader-fabric.gradle'

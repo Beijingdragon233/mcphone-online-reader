@@ -44,6 +44,7 @@ neoForge {
 
 sourceSets.main {
     java.srcDir '../../common/src/main/java'
+    java.srcDir '../../compat/mc263/src/main/java'
     resources.srcDir '../../common/src/main/resources'
 }
 
@@ -147,4 +148,3 @@ tasks.named('check') {
 tasks.named('test') {
     enabled = false
 }
-

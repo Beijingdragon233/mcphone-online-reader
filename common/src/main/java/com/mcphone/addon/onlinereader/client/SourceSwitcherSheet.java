@@ -2,6 +2,7 @@ package com.mcphone.addon.onlinereader.client;
 
 import com.mcphone.addon.onlinereader.data.BookOrigin;
 import com.mcphone.addon.onlinereader.data.BookStore;
+import com.mcphone.addon.onlinereader.data.OnlineHttpClient;
 import com.mcphone.addon.onlinereader.data.OnlineSearch;
 import com.mcphone.addon.onlinereader.data.OnlineSourceLibrary;
 import com.mcphone.modernui.api.i18n.ModernI18n;
@@ -9,7 +10,6 @@ import com.mcphone.modernui.api.render.AeroGraphics;
 import com.mcphone.modernui.api.theme.AeroPalette;
 import com.mcphone.modernui.api.widget.AbstractModernWidget;
 import net.minecraft.client.Minecraft;
-import net.minecraft.util.Util;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -88,7 +88,7 @@ final class SourceSwitcherSheet extends AbstractModernWidget {
         searching = true;
         findBtn.glyph(Glyph.STOP);
 
-        Util.backgroundExecutor().execute(() -> {
+        OnlineHttpClient.ioExecutor().execute(() -> {
             OnlineSearch.searchOrigins(bookTitle, bookAuthor, new OnlineSearch.OriginSink() {
                 @Override
                 public void onOrigins(List<BookOrigin> batch) {

@@ -36,7 +36,8 @@ public final class AtomicWrite {
         Path parent = file.getParent();
         if (parent != null) Files.createDirectories(parent);
 
-        Path tmp = file.resolveSibling(file.getFileName() + "." + Thread.currentThread().threadId() + ".tmp");
+        // threadId() 是 Java 19+ API；common 必须保持 Java 17（1.20.1）可编译，这里用长期存在的 getId()。
+        Path tmp = file.resolveSibling(file.getFileName() + "." + Thread.currentThread().getId() + ".tmp");
         try {
             Files.write(tmp, bytes);
             try {
@@ -52,4 +53,3 @@ public final class AtomicWrite {
         }
     }
 }
-

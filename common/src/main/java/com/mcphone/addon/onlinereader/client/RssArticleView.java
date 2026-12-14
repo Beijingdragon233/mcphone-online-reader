@@ -1,5 +1,6 @@
 package com.mcphone.addon.onlinereader.client;
 
+import com.mcphone.addon.onlinereader.compat.ReaderPlatform;
 import com.mcphone.addon.onlinereader.data.OnlineTextLayout;
 import com.mcphone.addon.onlinereader.data.ReaderPrefs;
 import com.mcphone.addon.onlinereader.data.rss.LegadoImportLink;
@@ -501,7 +502,7 @@ final class RssArticleView extends AbstractModernWidget {
 
                 for (FormattedCharSequence seq : lines) {
                     if (cy + step >= top && cy <= bottom) {
-                        g.raw().text(font, seq, tx, cy, fg, false);
+                        ReaderPlatform.get().drawFormatted(font, g.raw(), seq, tx, cy, fg);
                     }
                     cy += step;
                     if (cy > bottom + step) break;

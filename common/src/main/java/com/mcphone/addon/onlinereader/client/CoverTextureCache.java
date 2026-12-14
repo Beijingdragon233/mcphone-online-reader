@@ -1,13 +1,12 @@
 package com.mcphone.addon.onlinereader.client;
 
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
+import com.mcphone.addon.onlinereader.compat.ReaderPlatform;
 import com.mcphone.addon.onlinereader.data.BookOrigin;
 import com.mcphone.addon.onlinereader.data.CoverStore;
-import com.mcphone.modernui.platform.ModernUiPlatform;
+import com.mcphone.addon.onlinereader.data.OnlineHttpClient;
 import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.Minecraft;
-import net.minecraft.resources.Identifier;
-import net.minecraft.util.Util;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -33,7 +32,8 @@ final class CoverTextureCache {
     static final int MAX_TEXTURES = 64;
     private static final int MAX_FALLBACK_CANDIDATES = 8;
 
-    record Entry(Identifier id, int width, int height) {}
+    /** {@code id} 的实际类型由 {@link ReaderPlatform#id(String, String)} 决定，common 不关心。 */
+    record Entry(Object id, int width, int height) {}
 
     private static final Object LOCK = new Object();
     private static final LinkedHashMap<String, Entry> CACHE = new LinkedHashMap<>(32, 0.75f, true);
@@ -102,7 +102,8 @@ final class CoverTextureCache {
 
     private static void runBackground(String norm, Runnable task) {
         try {
-            Util.backgroundExecutor().execute(task);
+            // 使用阅读器自带的守护 I/O 线程池，避免依赖版本间包路径不同的 Minecraft Util。
+            OnlineHttpClient.ioExecutor().execute(task);
         } catch (Throwable err) {
             clearPending(norm, false);
         }
@@ -152,9 +153,10 @@ final class CoverTextureCache {
             return;
         }
 
-        Identifier id = Identifier.fromNamespaceAndPath(OnlineReaderAddon.MODID, "cover/" + hexKey(norm));
+        ReaderPlatform platform = ReaderPlatform.get();
+        Object id = platform.id(OnlineReaderAddon.MODID, "cover/" + hexKey(norm));
         try {
-            ModernUiPlatform.registerLinearTexture(mc, id, image);
+            platform.registerLinearTexture(mc, id, image);
         } catch (Throwable err) {
             OnlineReaderAddon.warn("上传封面纹理失败 {}: {}", id, err.toString());
             safeClose(image);
@@ -162,7 +164,7 @@ final class CoverTextureCache {
             return;
         }
 
-        Identifier evicted = null;
+        Object evicted = null;
         synchronized (LOCK) {
             PENDING.remove(norm);
             FAILED_DECODE.remove(norm);
@@ -182,7 +184,7 @@ final class CoverTextureCache {
         }
         if (evicted != null) {
             try {
-                mc.getTextureManager().release(evicted);
+                platform.releaseTexture(mc, evicted);
             } catch (Throwable ignored) {
             }
         }

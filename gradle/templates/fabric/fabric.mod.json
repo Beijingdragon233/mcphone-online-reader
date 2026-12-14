@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${mod_version}",
+  "name": "${mod_name}",
+  "description": "Standalone Modern UI online novel & audiobook reader addon for MCphone with Legado book sources, multi-source search, chapter volumes, RSS, offline caching, TTS/native audiobooks, and ModBookSource/ModTtsEngine SPIs.",
+  "authors": ["${mod_authors}"],
+  "license": "${mod_license}",
+  "icon": "logo.png",
+  "environment": "client",
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "${minecraft_version}",
+    "java": ">=${java_version}",
+    "mcphone": ">=${mcphone_version}",
+    "mcphonemodernui": ">=${modernui_version}"
+  },
+  "suggests": {
+    "mcphonemedia": "*",
+    "mcphonebrowser": "*"
+  }
+}

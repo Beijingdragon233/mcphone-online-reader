@@ -6,9 +6,10 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mcphone.addon.onlinereader.OnlineReaderAddon;
+import com.mcphone.addon.onlinereader.compat.ReaderPlatform;
+import com.mcphone.modernui.platform.ModernUiPlatform;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.util.Util;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -27,7 +28,7 @@ import java.util.Locale;
  * <ol>
  *   <li>优先检测 {@code mcphone-browser} + {@code rinku} 是否可用；若可用，将目标 URL 注入浏览器会话新标签
  *       （兼容 1.1.3 无需修改浏览器插件，若有 {@code openUrl} 直连方法则优先调用）并打开游戏内 Chromium 浏览器；</li>
- *   <li>否则平滑回退调用系统默认浏览器 {@link Util#getPlatform()} 打开。</li>
+ *   <li>否则平滑回退调用系统默认浏览器（由 {@link ReaderPlatform#openUri(URI)} 适配各版本 {@code Util}）打开。</li>
  * </ol>
  */
 final class BrowserLauncher {
@@ -81,39 +82,13 @@ final class BrowserLauncher {
     }
 
     private static boolean openSystemUri(URI uri) {
-        try {
-            Object platform = Util.getPlatform();
-            try {
-                platform.getClass().getMethod("openUri", URI.class).invoke(platform, uri);
-                return true;
-            } catch (NoSuchMethodException ignored) {
-            }
-            try {
-                platform.getClass().getMethod("openUri", String.class).invoke(platform, uri.toString());
-                return true;
-            } catch (NoSuchMethodException ignored) {
-            }
-            try {
-                platform.getClass().getMethod("openUrl", java.net.URL.class).invoke(platform, uri.toURL());
-                return true;
-            } catch (NoSuchMethodException ignored) {
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            if (java.awt.Desktop.isDesktopSupported()) {
-                java.awt.Desktop.getDesktop().browse(uri);
-                return true;
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
+        return ReaderPlatform.get().openUri(uri);
     }
 
     private static boolean tryOpenInMcphoneBrowser(Minecraft mc, String url) {
         try {
             Class<?> screenCls = Class.forName(BROWSER_SCREEN_CLASS, true, BrowserLauncher.class.getClassLoader());
-            Screen parent = mc.gui.screen();
+            Screen parent = ModernUiPlatform.currentScreen(mc);
 
             // 1. 前瞻兼容：若新版 mcphone-browser 提供 openUrl(Screen, String) 则直接调用
             try {
@@ -128,7 +103,7 @@ final class BrowserLauncher {
             injectSessionUrl(sessionPath, url);
             Constructor<?> ctor = screenCls.getConstructor(Screen.class);
             Screen browserScreen = (Screen) ctor.newInstance(parent);
-            mc.setScreenAndShow(browserScreen);
+            ReaderPlatform.get().setScreen(mc, browserScreen);
             return true;
         } catch (Throwable t) {
             OnlineReaderAddon.warn("联动 mcphone-browser 失败，将回退系统浏览器: {}", t.toString());

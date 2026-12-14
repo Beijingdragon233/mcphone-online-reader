@@ -1,0 +1,81 @@
+// MCphone 在线阅读器多版本构建公共脚本：所有平台壳共用同一份 common + 一个 compat/mcXXXX 适配层。
+def repoRoot = file('../..')
+def repoPropsFile = new File(repoRoot, 'gradle.properties')
+if (!repoPropsFile.exists()) {
+    throw new GradleException("找不到 ${repoPropsFile.canonicalPath}")
+}
+def repoProps = new Properties()
+repoPropsFile.withReader('UTF-8') { repoProps.load(it) }
+['mod_id', 'mod_name', 'mod_license', 'mod_group_id', 'mod_version', 'mod_authors', 'mcphone_version', 'modernui_version'].each { k ->
+    if (!repoProps.containsKey(k)) throw new GradleException("工程根 gradle.properties 缺 ${k}")
+    project.ext[k] = repoProps.getProperty(k)
+}
+
+version = mod_version
+group = mod_group_id
+base { archivesName = "${mod_id}-${minecraft_version}-${target_loader}" }
+
+def targetJava = (findProperty('java_version') ?: '25').toString().toInteger()
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(targetJava)
+}
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+
+def libsDir = file('libs')
+def mcphoneJar = libsDir.isDirectory()
+        ? libsDir.listFiles()?.findAll {
+            it.name.startsWith('mcphone-') && !it.name.startsWith('mcphone-modern-ui-') &&
+                    it.name.endsWith('.jar') && !it.name.endsWith('-sources.jar')
+        }?.sort { it.name }?.last()
+        : null
+if (mcphoneJar == null || !mcphoneJar.exists()) {
+    throw new GradleException("缺 MCphone ${minecraft_version}-${target_loader} host jar，请放到 ${libsDir.absolutePath}")
+}
+def modernUiJar = libsDir.listFiles()?.findAll {
+    it.name.startsWith('mcphone-modern-ui-') && it.name.endsWith('.jar') && !it.name.endsWith('-sources.jar')
+}?.sort { it.name }?.last()
+if (modernUiJar == null || !modernUiJar.exists()) {
+    throw new GradleException("缺 mcphone-modern-ui ${minecraft_version}-${target_loader} jar，请放到 ${libsDir.absolutePath}")
+}
+project.ext.mcphoneJar = mcphoneJar
+project.ext.modernUiJar = modernUiJar
+
+def compatLayer = (findProperty('compat_layer') ?: '').toString()
+if (!compatLayer) throw new GradleException("gradle.properties 缺 compat_layer（mc1201/mc1211/mc12111/mc261/mc262/mc263/mc264）")
+
+sourceSets.main {
+    java.srcDir '../../common/src/main/java'
+    java.srcDir "../../compat/${compatLayer}/src/main/java"
+    resources.srcDir '../../common/src/main/resources'
+}
+
+sourceSets.test {
+    java.srcDir '../../common/src/test/java'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('jar') {
+    from '../../LICENSE'
+}
+
+def onlineRuleSelfTest = tasks.register('onlineRuleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the parser and Legado rule self-test without launching Minecraft.'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.mcphone.addon.onlinereader.data.rule.OnlineRuleTest'
+}
+
+tasks.named('check') {
+    dependsOn onlineRuleSelfTest
+}
+
+tasks.named('test') {
+    enabled = false
+}

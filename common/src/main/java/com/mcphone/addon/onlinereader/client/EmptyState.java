@@ -1,9 +1,9 @@
 package com.mcphone.addon.onlinereader.client;
 
+import com.mcphone.addon.onlinereader.compat.ReaderPlatform;
 import com.mcphone.modernui.api.render.AeroGraphics;
 import com.mcphone.modernui.api.theme.AeroPalette;
 import com.mcphone.modernui.api.widget.AbstractModernWidget;
-import com.mcphone.modernui.platform.ModernUiPlatform;
 
 import java.util.List;
 import java.util.function.Supplier;
@@ -100,7 +100,7 @@ final class EmptyState extends AbstractModernWidget {
             if (tex != null) {
                 int aw = 48;
                 int ah = ART_H;
-                ModernUiPlatform.blitTinted(g.raw(), tex.id(),
+                ReaderPlatform.get().blitTinted(g.raw(), tex.id(),
                         cx - aw / 2, top, 0f, 0f, aw, ah,
                         tex.width(), tex.height(), tex.width(), tex.height(), 0xFFFFFFFF);
                 return;

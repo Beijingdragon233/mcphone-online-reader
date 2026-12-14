@@ -1,0 +1,47 @@
+apply from: '../../gradle/reader-common.gradle'
+
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    if (findProperty('uses_official_mappings')?.toString()?.toBoolean()) {
+        mappings loom.officialMojangMappings()
+    }
+    if (configurations.findByName('modImplementation') != null) {
+        // 1.20.1 ~ 1.21.11：旧版 fabric-loom 需要把本地 host / modern-ui JAR 从 Intermediary 重映射到官方名。
+        modImplementation "net.fabricmc:fabric-loader:${loader_version}"
+        modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_version}"
+        modCompileOnly files(mcphoneJar)
+        modCompileOnly files(modernUiJar)
+    } else {
+        // 26.1.2+：未混淆版本，新插件不再提供重映射配置。
+        implementation "net.fabricmc:fabric-loader:${loader_version}"
+        implementation "net.fabricmc.fabric-api:fabric-api:${fabric_version}"
+        compileOnly files(mcphoneJar)
+        compileOnly files(modernUiJar)
+    }
+    testImplementation files(mcphoneJar)
+    testImplementation files(modernUiJar)
+    testRuntimeOnly 'com.google.code.gson:gson:2.13.2'
+    testRuntimeOnly 'org.mozilla:rhino:1.9.2'
+}
+
+def generateFabricMetadata = tasks.register('generateFabricMetadata', ProcessResources) {
+    filteringCharset = 'UTF-8'
+    def replaceProperties = [
+            minecraft_version: minecraft_version,
+            loader_version   : loader_version,
+            java_version     : java_version,
+            mod_id           : mod_id,
+            mod_name         : mod_name,
+            mod_license      : mod_license,
+            mod_version      : mod_version,
+            mod_authors      : mod_authors,
+            mcphone_version  : mcphone_version,
+            modernui_version : modernui_version,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from '../../gradle/templates/fabric'
+    into layout.buildDirectory.dir('generated/sources/fabricMetadata')
+}
+
+sourceSets.main.resources.srcDir generateFabricMetadata
