@@ -3,6 +3,7 @@ package com.mcphone.addon.onlinereader.client;
 import com.mcphone.addon.onlinereader.data.OnlineTextLayout;
 import com.mcphone.addon.onlinereader.data.ReaderPrefs;
 import com.mcphone.addon.onlinereader.data.audio.AudiobookPlayer;
+import com.mcphone.addon.onlinereader.data.audio.TextSegmenter;
 import com.mcphone.modernui.api.component.AeroTextField;
 import com.mcphone.modernui.api.i18n.ModernI18n;
 import com.mcphone.modernui.api.input.ModernKeyCodes;
@@ -105,7 +106,14 @@ final class ReaderTextView extends AbstractModernWidget {
     private String activeBookKey = "";
     private String spokenText = "";
     private double spokenHintFraction = -1.0;
+    private double spokenSegmentProgress = 0.0;
     private boolean pendingSpokenAutoFollow;
+    private boolean spokenMatchAttempted;
+    private int spokenStartLine = -1;
+    private int spokenEndLine = -1;
+    private int spokenMatchPos = -1;
+    private int spokenMatchEnd = -1;
+    private int lastAutoFollowedPage = -1;
     private Set<Integer> spokenLineSet = Set.of();
     private boolean audioOnlyChapter;
 
@@ -132,6 +140,8 @@ final class ReaderTextView extends AbstractModernWidget {
 
     private List<FormattedCharSequence> lines = List.of();
     private List<String> lineTexts = List.of();
+    private String layoutHay = "";
+    private int[] layoutLineOffsets = new int[0];
     private int laidOutVersion = -1;
     private int laidOutWidth = -1;
     private int laidOutSpacing = -1;
@@ -268,7 +278,7 @@ final class ReaderTextView extends AbstractModernWidget {
 
     /** 同步听书当前朗读片段高亮；{@code autoFollow == true} 时自动翻到该段所在页。 */
     void setSpokenHighlight(String text, boolean autoFollow) {
-        setSpokenHighlight(text, -1.0, autoFollow);
+        setSpokenHighlight(text, -1.0, 0.0, autoFollow);
     }
 
     /**
@@ -276,62 +286,98 @@ final class ReaderTextView extends AbstractModernWidget {
      * 避免全章重复短句如「嗯。」误跳回章首）。
      */
     void setSpokenHighlight(String text, double hintFraction, boolean autoFollow) {
+        setSpokenHighlight(text, hintFraction, 0.0, autoFollow);
+    }
+
+    /**
+     * 同步听书当前朗读片段高亮与段内实时进度 {@code segmentProgress ∈ [0, 1]}：
+     * <ul>
+     *   <li>切换片段时自动定位到当前朗读位置所在页；</li>
+     *   <li>同一长段跨页时，随段内朗读进度推进到被截断到下一页的行时自动翻页，无需等到下一段开始。</li>
+     * </ul>
+     */
+    void setSpokenHighlight(String text, double hintFraction, double segmentProgress, boolean autoFollow) {
         String clean = text == null ? "" : text.trim();
         double normHint = (hintFraction >= 0.0 && hintFraction <= 1.0) ? hintFraction : -1.0;
-        if (clean.equals(this.spokenText)
-                && Math.abs(normHint - this.spokenHintFraction) < 0.02
-                && (!autoFollow || !spokenLineSet.isEmpty())) {
-            return;
-        }
-        this.spokenText = clean;
-        this.spokenHintFraction = normHint;
+        double normProg = Double.isFinite(segmentProgress) ? Math.max(0.0, Math.min(1.0, segmentProgress)) : 0.0;
+        boolean textChanged = !clean.equals(this.spokenText);
+        this.spokenSegmentProgress = normProg;
         if (clean.isEmpty()) {
+            this.spokenText = "";
+            this.spokenHintFraction = -1.0;
             this.pendingSpokenAutoFollow = false;
-            this.spokenLineSet = Set.of();
+            clearSpokenMatch();
             return;
         }
-        if (lineTexts.isEmpty()) {
+        if (!statusMessage.isEmpty() || lineTexts.isEmpty()) {
+            this.spokenText = clean;
+            this.spokenHintFraction = normHint;
             this.pendingSpokenAutoFollow = this.pendingSpokenAutoFollow || autoFollow;
             return;
         }
-        recomputeSpokenHighlight(autoFollow);
+        boolean needRematch = textChanged || autoFollow || !spokenMatchAttempted;
+        this.spokenText = clean;
+        if (needRematch) {
+            this.spokenHintFraction = normHint;
+            recomputeSpokenHighlight(autoFollow);
+        } else {
+            followActiveSpokenLine(false);
+        }
+    }
+
+    private void clearSpokenMatch() {
+        this.spokenMatchAttempted = false;
+        this.spokenStartLine = -1;
+        this.spokenEndLine = -1;
+        this.spokenMatchPos = -1;
+        this.spokenMatchEnd = -1;
+        this.lastAutoFollowedPage = -1;
+        this.spokenLineSet = Set.of();
     }
 
     private void recomputeSpokenHighlight(boolean autoFollow) {
-        if (spokenText.isEmpty() || lineTexts.isEmpty()) {
-            spokenLineSet = Set.of();
+        this.spokenMatchAttempted = true;
+        if (spokenText.isEmpty() || lineTexts.isEmpty() || layoutLineOffsets.length < 2) {
+            this.spokenStartLine = -1;
+            this.spokenEndLine = -1;
+            this.spokenMatchPos = -1;
+            this.spokenMatchEnd = -1;
+            this.spokenLineSet = Set.of();
             return;
         }
         String needle = stripForMatch(spokenText);
         if (needle.length() < 2) {
-            spokenLineSet = Set.of();
+            this.spokenStartLine = -1;
+            this.spokenEndLine = -1;
+            this.spokenMatchPos = -1;
+            this.spokenMatchEnd = -1;
+            this.spokenLineSet = Set.of();
             return;
         }
         String probe = needle.length() > 14 ? needle.substring(0, 14) : needle;
         String tailProbe = needle.length() > 14 ? needle.substring(needle.length() - 10) : "";
 
-        // 把连续行拼接起来定位跨行段落
         int startLine = -1;
         int endLine = -1;
-        StringBuilder joined = new StringBuilder();
-        int[] lineStartOffsets = new int[lineTexts.size()];
-        for (int i = 0; i < lineTexts.size(); i++) {
-            lineStartOffsets[i] = joined.length();
-            joined.append(stripForMatch(lineTexts.get(i)));
-        }
-        String hay = joined.toString();
+        String hay = layoutHay;
         int matchPos = findBestMatchOffset(hay, probe, spokenHintFraction);
+        if (matchPos < 0 && needle.length() > 14) {
+            matchPos = findBestMatchOffset(hay, needle.substring(0, 8), spokenHintFraction);
+        }
+        int matchEnd = -1;
         if (matchPos >= 0) {
-            int matchEnd = matchPos + needle.length();
+            matchEnd = Math.min(hay.length(), matchPos + needle.length());
             if (!tailProbe.isEmpty()) {
-                int tp = hay.indexOf(tailProbe, matchPos);
+                int tailSearchFrom = Math.max(matchPos, matchPos + needle.length() - tailProbe.length() - 20);
+                int tp = hay.indexOf(tailProbe, tailSearchFrom);
                 if (tp >= matchPos && tp - matchPos < needle.length() + 40) {
-                    matchEnd = tp + tailProbe.length();
+                    matchEnd = Math.min(hay.length(), tp + tailProbe.length());
                 }
             }
+            matchEnd = Math.max(matchPos + 1, matchEnd);
             for (int i = 0; i < lineTexts.size(); i++) {
-                int ls = lineStartOffsets[i];
-                int le = (i + 1 < lineTexts.size()) ? lineStartOffsets[i + 1] : hay.length();
+                int ls = layoutLineOffsets[i];
+                int le = layoutLineOffsets[i + 1];
                 if (le > matchPos && ls < matchEnd) {
                     if (startLine < 0) startLine = i;
                     endLine = i;
@@ -339,14 +385,38 @@ final class ReaderTextView extends AbstractModernWidget {
             }
         }
         if (startLine < 0) {
-            spokenLineSet = Set.of();
+            this.spokenStartLine = -1;
+            this.spokenEndLine = -1;
+            this.spokenMatchPos = -1;
+            this.spokenMatchEnd = -1;
+            this.spokenLineSet = Set.of();
             return;
         }
         Set<Integer> hl = new HashSet<>();
         for (int i = startLine; i <= endLine; i++) hl.add(i);
-        spokenLineSet = hl;
+        this.spokenStartLine = startLine;
+        this.spokenEndLine = endLine;
+        this.spokenMatchPos = matchPos;
+        this.spokenMatchEnd = matchEnd;
+        this.spokenLineSet = hl;
+
+        int activeLine = TextSegmenter.resolveActiveLine(layoutLineOffsets, matchPos, matchEnd,
+                startLine, endLine, spokenSegmentProgress);
+        int activePage = pageForLine(activeLine);
+        this.lastAutoFollowedPage = activePage;
         if (autoFollow) {
-            jumpToLine(startLine);
+            jumpToPage(activePage);
+        }
+    }
+
+    private void followActiveSpokenLine(boolean forceFollow) {
+        if (spokenStartLine < 0 || layoutLineOffsets.length < 2) return;
+        int activeLine = TextSegmenter.resolveActiveLine(layoutLineOffsets, spokenMatchPos, spokenMatchEnd,
+                spokenStartLine, spokenEndLine, spokenSegmentProgress);
+        int activePage = pageForLine(activeLine);
+        if (forceFollow || lastAutoFollowedPage < 0 || activePage != lastAutoFollowedPage) {
+            lastAutoFollowedPage = activePage;
+            jumpToPage(activePage);
         }
     }
 
@@ -376,7 +446,8 @@ final class ReaderTextView extends AbstractModernWidget {
         StringBuilder sb = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (!Character.isWhitespace(c) && c != '\u3000') {
+            if (!Character.isWhitespace(c) && c != '\u3000'
+                    && c != '\u200B' && c != '\u200C' && c != '\u200D' && c != '\uFEFF') {
                 sb.append(Character.toLowerCase(c));
             }
         }
@@ -394,10 +465,15 @@ final class ReaderTextView extends AbstractModernWidget {
         this.laidOutVersion = -1;
         this.lines = List.of();
         this.lineTexts = List.of();
+        this.layoutHay = "";
+        this.layoutLineOffsets = new int[0];
         this.matchedLines = List.of();
         this.matchedLineSet = Set.of();
         this.activeMatchIdx = -1;
-        this.spokenLineSet = Set.of();
+        clearSpokenMatch();
+        if (!this.spokenText.isEmpty()) {
+            this.pendingSpokenAutoFollow = true;
+        }
         syncSliderToChapter();
     }
 
@@ -423,6 +499,9 @@ final class ReaderTextView extends AbstractModernWidget {
         this.laidOutVersion = -1;
         this.lines = List.of();
         this.lineTexts = List.of();
+        this.layoutHay = "";
+        this.layoutLineOffsets = new int[0];
+        this.spokenMatchAttempted = false;
     }
 
     boolean isTwoPageActive() {
@@ -547,17 +626,20 @@ final class ReaderTextView extends AbstractModernWidget {
         jumpToLine(matchedLines.get(activeMatchIdx));
     }
 
-    private void jumpToLine(int lineIndex) {
+    private int pageForLine(int lineIndex) {
         Font font = Minecraft.getInstance().font;
-        int perPage = linesPerPage(font);
-        int targetPage = Math.max(0, lineIndex / Math.max(1, perPage));
-        if (isTwoPageActive()) {
-            targetPage -= (targetPage % 2);
-        }
+        return TextSegmenter.pageIndexForLine(lineIndex, linesPerPage(font), isTwoPageActive());
+    }
+
+    private void jumpToPage(int targetPage) {
         if (targetPage != currentPage) {
             currentPage = targetPage;
             callbacks.onPageClamped(currentPage);
         }
+    }
+
+    private void jumpToLine(int lineIndex) {
+        jumpToPage(pageForLine(lineIndex));
     }
 
     private void syncSliderToChapter() {
@@ -623,10 +705,18 @@ final class ReaderTextView extends AbstractModernWidget {
         String prepared = indent ? applyFirstLineIndent(chapterText) : chapterText;
         lines = OnlineTextLayout.layout(prepared, font, colW);
         List<String> plains = new ArrayList<>(lines.size());
-        for (FormattedCharSequence seq : lines) {
-            plains.add(extractPlainText(seq));
+        StringBuilder joined = new StringBuilder();
+        int[] offsets = new int[lines.size() + 1];
+        for (int i = 0; i < lines.size(); i++) {
+            String plain = extractPlainText(lines.get(i));
+            plains.add(plain);
+            offsets[i] = joined.length();
+            joined.append(stripForMatch(plain));
         }
+        offsets[lines.size()] = joined.length();
         lineTexts = plains;
+        layoutHay = joined.toString();
+        layoutLineOffsets = offsets;
 
         int perPage = linesPerPage(font);
         int pages = Math.max(1, (lines.size() + perPage - 1) / perPage);

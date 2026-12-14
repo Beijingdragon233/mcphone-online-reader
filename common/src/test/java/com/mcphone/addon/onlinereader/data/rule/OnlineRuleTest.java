@@ -2242,6 +2242,35 @@ public class OnlineRuleTest {
                     "中段进度精准落在长段上");
             eq(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.locateSegmentAtFraction(tl, 0.99), 3,
                     "末尾进度精准落在末段");
+
+            // 段内进度映射与长段跨页自动翻页定位（单段跨 2 页 / 跨 3 页 / 段中截断 / 双页模式）
+            double midSeg2 = (tl[1] + tl[2]) * 0.5;
+            double seg2Prog = com.mcphone.addon.onlinereader.data.audio.TextSegmenter.segmentProgressAtFraction(tl, 2, midSeg2);
+            check(Math.abs(seg2Prog - 0.5) < 1e-6, "segmentProgressAtFraction 在长段中点准确返回 0.5");
+            check(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.segmentProgressAtFraction(tl, 2, tl[1]) == 0.0,
+                    "段起点段内进度为 0.0");
+            check(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.segmentProgressAtFraction(tl, 2, tl[2]) == 1.0,
+                    "段终点段内进度为 1.0");
+
+            // 模拟每页 4 行：长段位于第 3..8 行（第 0 页占 1 行=10字，第 1 页占 4 行=40字，第 2 页占 1 行=10字，共 60 字）
+            int[] offsets = new int[]{0, 10, 20, 30, 40, 50, 60, 70, 80, 90};
+            int lStart = com.mcphone.addon.onlinereader.data.audio.TextSegmenter.resolveActiveLine(offsets, 30, 90, 3, 8, 0.0);
+            int lCross1 = com.mcphone.addon.onlinereader.data.audio.TextSegmenter.resolveActiveLine(offsets, 30, 90, 3, 8, 0.18);
+            int lMid = com.mcphone.addon.onlinereader.data.audio.TextSegmenter.resolveActiveLine(offsets, 30, 90, 3, 8, 0.50);
+            int lCross2 = com.mcphone.addon.onlinereader.data.audio.TextSegmenter.resolveActiveLine(offsets, 30, 90, 3, 8, 0.90);
+            eq(lStart, 3, "跨页长段开头位于第 3 行（第 0 页）");
+            eq(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.pageIndexForLine(lStart, 4, false), 0, "开头停在第 0 页");
+            eq(lCross1, 4, "读完第 0 页末尾 10 字后立即推进至第 4 行");
+            eq(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.pageIndexForLine(lCross1, 4, false), 1,
+                    "长段读到下一页内容时立即触发翻到第 1 页，无需等到下一段");
+            eq(lMid, 6, "长段 50% 位于第 6 行（第 1 页内）");
+            eq(lCross2, 8, "长段 90% 推进至第 8 行");
+            eq(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.pageIndexForLine(lCross2, 4, false), 2,
+                    "超长段跨三页时继续自动翻到第 2 页");
+            eq(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.pageIndexForLine(lCross1, 4, true), 0,
+                    "双页模式下第 0/1 页同屏显示不误翻");
+            eq(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.pageIndexForLine(lCross2, 4, true), 2,
+                    "双页模式下跨入第 2 页对齐翻到第 2-3 页");
         } catch (Exception e) {
             check(false, "audiobookAndTtsTest 不应抛异常: " + e);
         } finally {

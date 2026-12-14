@@ -44,6 +44,7 @@ public final class AudiobookPlayer {
             String chapterTitle,
             int segmentIndex,
             int totalSegments,
+            double segmentProgress,
             String currentText,
             int paragraphIndex,
             long positionMs,
@@ -97,6 +98,7 @@ public final class AudiobookPlayer {
     private volatile String currentChapterTitle = "";
     private volatile List<TextSegmenter.Segment> currentSegments = List.of();
     private volatile int currentSegmentIndex;
+    private volatile double currentSegmentProgress;
     private volatile String currentSpokenText = "";
     private volatile int currentParagraphIndex = -1;
     private volatile String activeEngineLabel = "";
@@ -143,6 +145,7 @@ public final class AudiobookPlayer {
                 currentChapterTitle,
                 currentSegmentIndex,
                 segs.size(),
+                currentSegmentProgress,
                 currentSpokenText,
                 currentParagraphIndex,
                 pos,
@@ -193,6 +196,7 @@ public final class AudiobookPlayer {
         this.currentChapterTitle = resolveChapterTitle(book, chap);
         this.currentSegments = List.of();
         this.currentSegmentIndex = Math.max(0, startSegmentHint);
+        this.currentSegmentProgress = 0.0;
         this.currentSpokenText = "";
         this.currentParagraphIndex = -1;
         this.lastError = "";
@@ -252,6 +256,7 @@ public final class AudiobookPlayer {
         beginNewSession();
         state = State.STOPPED;
         mode = Mode.NONE;
+        currentSegmentProgress = 0.0;
         currentSpokenText = "";
         currentParagraphIndex = -1;
         lastError = "";
@@ -269,6 +274,7 @@ public final class AudiobookPlayer {
             beginNewSession();
             state = State.STOPPED;
             mode = Mode.NONE;
+            currentSegmentProgress = 0.0;
             currentSpokenText = "";
             currentParagraphIndex = -1;
             lastError = "";
@@ -562,6 +568,7 @@ public final class AudiobookPlayer {
                 if (session == sessionSeq.get()) {
                     state = State.STOPPED;
                     mode = Mode.NONE;
+                    currentSegmentProgress = 0.0;
                     currentSpokenText = "";
                     currentParagraphIndex = -1;
                 }
@@ -582,6 +589,7 @@ public final class AudiobookPlayer {
         this.activeEngineLabel = book.source != null ? book.source.name() : "有声音频";
         this.currentSegments = List.of();
         this.currentSegmentIndex = 0;
+        this.currentSegmentProgress = 0.0;
         this.currentSpokenText = audio.transcript().isBlank() ? currentChapterTitle : audio.transcript();
         this.currentParagraphIndex = -1;
         this.activeNativeTimeline = new double[0];
@@ -704,12 +712,14 @@ public final class AudiobookPlayer {
         if (timeline.length == 0 || segs.isEmpty()) return;
         int idx = TextSegmenter.locateSegmentAtFraction(timeline, fraction);
         if (idx < 0 || idx >= segs.size()) return;
+        double segProg = TextSegmenter.segmentProgressAtFraction(timeline, idx, fraction);
         if (idx != currentSegmentIndex || currentSpokenText.isEmpty()) {
             TextSegmenter.Segment seg = segs.get(idx);
             this.currentSegmentIndex = idx;
             this.currentSpokenText = seg.text();
             this.currentParagraphIndex = seg.paragraphIndex();
         }
+        this.currentSegmentProgress = segProg;
     }
 
     private void maybeSaveNativeProgress(String bookKey, int chapIdx, long posMs, long totalDurMs) {
@@ -749,6 +759,7 @@ public final class AudiobookPlayer {
             }
             TextSegmenter.Segment seg = segments.get(idx);
             this.currentSegmentIndex = idx;
+            this.currentSegmentProgress = 0.0;
             this.currentSpokenText = seg.text();
             this.currentParagraphIndex = seg.paragraphIndex();
             long now = System.currentTimeMillis();
@@ -783,7 +794,9 @@ public final class AudiobookPlayer {
             return false;
         }
         long waitMs = TextSegmenter.estimateDurationMs(seg.text(), speed);
-        long deadline = System.currentTimeMillis() + waitMs;
+        long startMs = System.currentTimeMillis();
+        long deadline = startMs + waitMs;
+        this.currentSegmentProgress = 0.0;
         while (System.currentTimeMillis() < deadline) {
             if (session != sessionSeq.get()) {
                 SystemNarratorBackend.clear();
@@ -798,8 +811,11 @@ public final class AudiobookPlayer {
                 SystemNarratorBackend.clear();
                 return false;
             }
+            long elapsed = Math.max(0L, System.currentTimeMillis() - startMs);
+            this.currentSegmentProgress = Math.max(0.0, Math.min(1.0, (double) elapsed / (double) Math.max(1L, waitMs)));
             sleepQuietly(40L);
         }
+        this.currentSegmentProgress = 1.0;
         return session == sessionSeq.get();
     }
 
@@ -837,10 +853,17 @@ public final class AudiobookPlayer {
 
         try {
             this.pcmPlayer.reset();
+            this.currentSegmentProgress = 0.0;
             this.state = paused.get() ? State.PAUSED : State.PLAYING;
             if (paused.get()) pcmPlayer.setPaused(true);
-            boolean done = pcmPlayer.playBlocking(pcm, TtsPrefs::volume,
-                    () -> session != sessionSeq.get() || isSleepExpired());
+            long segDurMs = pcm.durationMs();
+            boolean done = pcmPlayer.playBlocking(pcm, 0L, TtsPrefs::volume,
+                    () -> session != sessionSeq.get() || isSleepExpired(),
+                    posMs -> {
+                        if (segDurMs > 0L) {
+                            this.currentSegmentProgress = Math.max(0.0, Math.min(1.0, (double) posMs / (double) segDurMs));
+                        }
+                    });
             if (isSleepExpired()) {
                 finishBySleep(session);
                 return false;
@@ -924,6 +947,7 @@ public final class AudiobookPlayer {
         this.mode = Mode.NONE;
         this.sleepMode = TtsPrefs.SLEEP_OFF;
         this.sleepDeadlineMs = 0L;
+        this.currentSegmentProgress = 0.0;
         this.currentSpokenText = "";
         this.currentParagraphIndex = -1;
     }

@@ -127,6 +127,57 @@ public final class TextSegmenter {
         return lo;
     }
 
+    /** 计算音频总进度 {@code fraction ∈ [0, 1]} 在指定片段 {@code segmentIndex} 内部的相对进度 {@code [0, 1]}。 */
+    public static double segmentProgressAtFraction(double[] cumEndFractions, int segmentIndex, double fraction) {
+        if (cumEndFractions == null || cumEndFractions.length == 0
+                || segmentIndex < 0 || segmentIndex >= cumEndFractions.length) {
+            return 0.0;
+        }
+        double segStart = segmentIndex == 0 ? 0.0 : cumEndFractions[segmentIndex - 1];
+        double segEnd = cumEndFractions[segmentIndex];
+        double span = segEnd - segStart;
+        if (span <= 1e-9) {
+            return fraction >= segEnd ? 1.0 : 0.0;
+        }
+        double p = (fraction - segStart) / span;
+        return Math.max(0.0, Math.min(1.0, p));
+    }
+
+    /**
+     * 按段内朗读进度 {@code segmentProgress ∈ [0, 1]} 与每行有效字符偏移 {@code lineOffsets}
+     * （长度 = 行数 + 1），定位当前正在朗读的显示行下标。用于长段跨页时在朗读推进至下一页内容时及时自动翻页。
+     */
+    public static int resolveActiveLine(int[] lineOffsets, int matchPos, int matchEnd,
+                                        int startLine, int endLine, double segmentProgress) {
+        if (startLine < 0 || endLine < startLine || lineOffsets == null || lineOffsets.length < 2) {
+            return startLine;
+        }
+        int maxLine = Math.min(endLine, lineOffsets.length - 2);
+        int minLine = Math.max(0, Math.min(startLine, maxLine));
+        if (minLine == maxLine) return minLine;
+        double p = Double.isFinite(segmentProgress) ? Math.max(0.0, Math.min(1.0, segmentProgress)) : 0.0;
+        int span = Math.max(1, matchEnd - matchPos);
+        int activeOffset = matchPos + (int) Math.floor(Math.min(0.999999, p) * span);
+        for (int i = minLine; i <= maxLine; i++) {
+            int ls = lineOffsets[i];
+            int le = lineOffsets[i + 1];
+            if (le <= ls) continue;
+            if (activeOffset < le) {
+                return i;
+            }
+        }
+        return maxLine;
+    }
+
+    /** 将目标行号转换为所属页码（双页模式自动对齐到偶页）。 */
+    public static int pageIndexForLine(int lineIndex, int linesPerPage, boolean twoPage) {
+        int targetPage = Math.max(0, lineIndex / Math.max(1, linesPerPage));
+        if (twoPage) {
+            targetPage -= (targetPage % 2);
+        }
+        return targetPage;
+    }
+
     private static List<String> splitLongParagraph(String paragraph) {
         List<String> chunks = new ArrayList<>();
         int start = 0;

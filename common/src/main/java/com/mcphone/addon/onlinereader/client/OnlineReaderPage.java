@@ -989,12 +989,17 @@ public final class OnlineReaderPage extends ModernPhonePage {
         if (audioChap == chapter && !snap.currentText().isBlank() && snap.totalSegments() > 0) {
             boolean segChanged = snap.segmentIndex() != lastSyncedAudioSegment;
             lastSyncedAudioSegment = snap.segmentIndex();
-            double hintFrac = snap.totalSegments() > 1
-                    ? (double) snap.segmentIndex() / (double) (snap.totalSegments() - 1)
-                    : 0.0;
-            activeReaderView.setSpokenHighlight(snap.currentText(), hintFrac, segChanged);
+            double hintFrac;
+            if (snap.durationMs() > 0L) {
+                hintFrac = Math.max(0.0, Math.min(1.0, (double) snap.positionMs() / (double) snap.durationMs()));
+            } else {
+                hintFrac = snap.totalSegments() > 1
+                        ? (double) snap.segmentIndex() / (double) (snap.totalSegments() - 1)
+                        : 0.0;
+            }
+            activeReaderView.setSpokenHighlight(snap.currentText(), hintFrac, snap.segmentProgress(), segChanged);
         } else {
-            activeReaderView.setSpokenHighlight("", -1.0, false);
+            activeReaderView.setSpokenHighlight("", -1.0, 0.0, false);
         }
     }
 
