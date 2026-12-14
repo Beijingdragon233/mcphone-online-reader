@@ -86,7 +86,7 @@ public final class CoverStore {
         java.util.Set<String> seen = new java.util.HashSet<>();
         String pNorm = normalizeUrl(primaryUrl);
         if (!pNorm.isEmpty() && seen.add(pNorm)) {
-            out.add(new Candidate(pNorm, primaryReferer == null ? "" : primaryReferer));
+            out.add(new Candidate(pNorm, OnlineHttpClient.normalizeHttpReferer(primaryReferer)));
         }
         if (origins != null) {
             for (BookOrigin o : origins) {
@@ -94,7 +94,7 @@ public final class CoverStore {
                 if (o == null) continue;
                 String oNorm = normalizeUrl(o.coverUrl());
                 if (!oNorm.isEmpty() && seen.add(oNorm)) {
-                    String ref = o.detailUrl() != null && !o.detailUrl().isBlank() ? o.detailUrl() : "";
+                    String ref = OnlineHttpClient.normalizeHttpReferer(o.detailUrl());
                     out.add(new Candidate(oNorm, ref));
                 }
             }

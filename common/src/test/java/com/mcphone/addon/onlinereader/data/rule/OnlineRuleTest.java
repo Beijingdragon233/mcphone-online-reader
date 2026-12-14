@@ -1577,6 +1577,68 @@ public class OnlineRuleTest {
         eq(cands.get(0).url(), "https://img.test/a.jpg", "首选封面排在首位");
         eq(cands.get(1).url(), "https://img.test/b.jpg", "跳过空封面并收录下一个备用源封面");
         eq(cands.get(1).referer(), "https://s3.test/b/3", "备用封面携带各自来源的 Referer");
+
+        // 5. 虚拟协议 Referer 过滤（mod://、fanqie://）与 403 无 Referer 自动重试
+        eq(OnlineHttpClient.normalizeHttpReferer("fanqie://book/7472169273415191577"), "",
+                "自定义协议 fanqie:// 不得作为 HTTP Referer");
+        eq(OnlineHttpClient.normalizeHttpReferer("mod://fanqie:app"), "",
+                "模组源协议 mod:// 不得作为 HTTP Referer");
+        eq(OnlineHttpClient.normalizeHttpReferer("https://example.com/book/1"), "https://example.com/book/1",
+                "合法 https:// Referer 正常保留");
+        var modCands = com.mcphone.addon.onlinereader.data.CoverStore.collectCandidates(
+                "https://img.test/fq.jpg", "fanqie://book/123",
+                List.of(new com.mcphone.addon.onlinereader.data.BookOrigin(
+                        "mod://fanqie:app", "番茄", "fanqie://book/123", "https://img.test/fq2.jpg")),
+                4);
+        eq(modCands.size(), 2, "模组源封面候选正常收录");
+        eq(modCands.get(0).referer(), "", "模组源首选封面的非 HTTP Referer 被清空");
+        eq(modCands.get(1).referer(), "", "模组源备用封面的非 HTTP Referer 被清空");
+
+        try {
+            com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            try {
+                java.util.List<String> seenRefs = java.util.Collections.synchronizedList(new ArrayList<>());
+                srv.createContext("/strict-scheme", ex -> {
+                    String ref = ex.getRequestHeaders().getFirst("Referer");
+                    seenRefs.add(ref == null ? "<none>" : ref);
+                    if (ref != null && !ref.startsWith("http://") && !ref.startsWith("https://")) {
+                        ex.sendResponseHeaders(403, -1);
+                    } else {
+                        byte[] ok = new byte[]{1, 2, 3, 4};
+                        ex.sendResponseHeaders(200, ok.length);
+                        ex.getResponseBody().write(ok);
+                    }
+                    ex.close();
+                });
+                srv.createContext("/no-referer-only", ex -> {
+                    String ref = ex.getRequestHeaders().getFirst("Referer");
+                    if (ref != null && !ref.isEmpty()) {
+                        ex.sendResponseHeaders(403, -1);
+                    } else {
+                        byte[] ok = new byte[]{9, 8, 7};
+                        ex.sendResponseHeaders(200, ok.length);
+                        ex.getResponseBody().write(ok);
+                    }
+                    ex.close();
+                });
+                srv.start();
+                int port = srv.getAddress().getPort();
+                byte[] r1 = OnlineHttpClient.getBytes(
+                        "http://127.0.0.1:" + port + "/strict-scheme", "fanqie://book/999", null, 1024);
+                eq(r1.length, 4, "传入 fanqie:// Referer 时自动过滤并成功获取封面");
+                check(!seenRefs.isEmpty() && !seenRefs.get(0).startsWith("fanqie://"),
+                        "服务端绝不收到非法的 fanqie:// Referer");
+
+                byte[] r2 = OnlineHttpClient.getBytes(
+                        "http://127.0.0.1:" + port + "/no-referer-only", "https://novel.example/1", null, 1024);
+                eq(r2.length, 3, "CDN 因 Referer 返回 403 时自动无 Referer 重试成功");
+            } finally {
+                srv.stop(0);
+            }
+        } catch (Exception e) {
+            check(false, "封面 Referer 回归测试不应抛异常: " + e);
+        }
     }
 
     // ============================================================

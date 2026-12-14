@@ -284,12 +284,15 @@ public final class OnlineHttpClient {
         }
         int cap = maxBytes <= 0 ? MAX_IMAGE_BYTES : Math.min(maxBytes, MAX_RESPONSE_BYTES);
         String url = rawUrl.trim();
+        boolean hasExplicitReferer = headers != null && containsIgnoreCase(headers, "Referer");
+        boolean sendDefaultReferer = true;
 
         for (int hops = 0; ; hops++) {
             URI uri = toSafeUri(url);
-            HttpRequest req = buildBinaryRequest(uri, referer, headers, READ_MS, null);
+            boolean useDefRef = sendDefaultReferer;
+            HttpRequest req = buildBinaryRequest(uri, referer, headers, READ_MS, null, useDefRef);
             HttpResponse<InputStream> resp = sendWithHttp1Fallback(req,
-                    () -> buildBinaryRequest(uri, referer, headers, READ_MS, HttpClient.Version.HTTP_1_1), url);
+                    () -> buildBinaryRequest(uri, referer, headers, READ_MS, HttpClient.Version.HTTP_1_1, useDefRef), url);
             int code = resp.statusCode();
             rememberCookies(uri, resp.headers());
 
@@ -303,6 +306,13 @@ public final class OnlineHttpClient {
                     throw new IOException("图片重定向超过 " + MAX_REDIRECTS + " 跳: " + rawUrl);
                 }
                 url = resolve(url, loc);
+                continue;
+            }
+
+            if (code == 403 && sendDefaultReferer && !hasExplicitReferer) {
+                // 部分 CDN 拒绝跨站或自动填充的 Referer，自动剥离 Referer 重试一次
+                closeQuietly(resp.body());
+                sendDefaultReferer = false;
                 continue;
             }
 
@@ -485,13 +495,32 @@ public final class OnlineHttpClient {
         return b.build();
     }
 
+    /** 仅保留合法的 http:// 或 https:// Referer，过滤 mod://、fanqie:// 等虚拟协议，避免触发 CDN 403。 */
+    public static String normalizeHttpReferer(String referer) {
+        if (referer == null) return "";
+        String t = referer.trim();
+        if (t.isEmpty()) return "";
+        if (t.regionMatches(true, 0, "http://", 0, 7)
+                || t.regionMatches(true, 0, "https://", 0, 8)) {
+            return t;
+        }
+        return "";
+    }
+
     private static HttpRequest buildBinaryRequest(URI uri, String referer, Map<String, String> headers,
-                                                  int timeoutMs, HttpClient.Version forceVersion) {
+                                                  int timeoutMs, HttpClient.Version forceVersion,
+                                                  boolean includeDefaultReferer) {
         Map<String, String> merged = new LinkedHashMap<>();
         merged.put("User-Agent", DEFAULT_UA);
         merged.put("Accept", "image/png,image/jpeg,image/gif,image/bmp,image/webp;q=0.8,image/heic;q=0.7,image/avif;q=0.7,*/*;q=0.5");
         merged.put("Accept-Encoding", "gzip, deflate");
-        merged.put("Referer", referer != null && !referer.isBlank() ? referer.trim() : schemeHost(uri));
+        if (includeDefaultReferer) {
+            String safeRef = normalizeHttpReferer(referer);
+            String effectiveRef = !safeRef.isEmpty() ? safeRef : schemeHost(uri);
+            if (!effectiveRef.isEmpty()) {
+                merged.put("Referer", effectiveRef);
+            }
+        }
 
         String cookie = cookieForHost(uri.getHost());
         if (cookie != null && !cookie.isEmpty()) {
