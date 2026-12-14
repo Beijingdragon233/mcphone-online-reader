@@ -106,8 +106,17 @@ public final class AudiobookPlayer {
     // 定时关闭
     private volatile int sleepMode = TtsPrefs.SLEEP_OFF;
     private volatile long sleepDeadlineMs;
+    private volatile long lastProgressSavedAtMs;
 
-    private AudiobookPlayer() {}
+    private static final long PROGRESS_SAVE_INTERVAL_MS = 3_000L;
+    private static final long RESUME_REWIND_MS = 1_500L;
+
+    private AudiobookPlayer() {
+        try {
+            Runtime.getRuntime().addShutdownHook(new Thread(this::flushProgressNow, "mcphone-audiobook-save"));
+        } catch (Throwable ignored) {
+        }
+    }
 
     /** 读取当前播放器只读快照（渲染线程与 tick 线程可安全频繁调用）。 */
     public Snapshot snapshot() {
@@ -151,11 +160,32 @@ public final class AudiobookPlayer {
 
     private static final String AUDIO_FOCUS_OWNER = "mcphone-online-reader:audiobook";
 
-    /** 开始（或切换）听指定书籍的指定章节。 */
+    /**
+     * 开始听指定书籍的指定章节，并自动从上次保存的听书断点续播（原生音频按比例续播、TTS 按段落续读）。
+     */
+    public void startOrResume(OnlineBook.Opened book, int chapterIndex, String cachedText) {
+        if (book == null || book.chapterCount() <= 0) return;
+        int chap = Math.max(0, Math.min(book.chapterCount() - 1, chapterIndex));
+        AudioProgressStore.Spot saved = AudioProgressStore.get(book.cacheKey());
+        boolean sameChap = saved.isPresent() && saved.chapter() == chap;
+        int segHint = sameChap ? saved.segment() : 0;
+        AudioProgressStore.Spot resumeAudio = sameChap ? saved : AudioProgressStore.Spot.NONE;
+        startInternal(book, chap, cachedText, segHint, resumeAudio);
+    }
+
+    /** 开始（或切换）听指定书籍的指定章节（显式指定起始段号，原生音频从头起播）。 */
     public void start(OnlineBook.Opened book, int chapterIndex, String cachedText, int startSegmentHint) {
         if (book == null || book.chapterCount() <= 0) return;
-        requestSharedAudioFocus();
         int chap = Math.max(0, Math.min(book.chapterCount() - 1, chapterIndex));
+        startInternal(book, chap, cachedText, Math.max(0, startSegmentHint), AudioProgressStore.Spot.NONE);
+    }
+
+    private void startInternal(OnlineBook.Opened book, int chap, String cachedText,
+                               int startSegmentHint, AudioProgressStore.Spot resumeAudio) {
+        if (isActive()) {
+            flushProgressNow();
+        }
+        requestSharedAudioFocus();
         long session = beginNewSession();
         this.currentBook = book;
         this.currentChapter = chap;
@@ -169,8 +199,9 @@ public final class AudiobookPlayer {
         this.state = State.LOADING;
         this.paused.set(false);
         this.activeEngineLabel = describeConfiguredEngine();
+        this.lastProgressSavedAtMs = System.currentTimeMillis();
 
-        playExecutor.submit(() -> runBookLoop(session, book, chap, cachedText, Math.max(0, startSegmentHint)));
+        playExecutor.submit(() -> runBookLoop(session, book, chap, cachedText, Math.max(0, startSegmentHint), resumeAudio));
     }
 
     /** 暂停或恢复当前播放。 */
@@ -193,6 +224,7 @@ public final class AudiobookPlayer {
         } else {
             pcmPlayer.setPaused(true);
         }
+        flushProgressNow();
     }
 
     public void resume() {
@@ -211,8 +243,9 @@ public final class AudiobookPlayer {
         }
     }
 
-    /** 彻底停止播放并释放后台队列。 */
+    /** 彻底停止播放并释放后台队列（停播前自动落盘当前听书断点以便下次续听）。 */
     public void stop() {
+        flushProgressNow();
         abandonSharedAudioFocus();
         beginNewSession();
         state = State.STOPPED;
@@ -225,12 +258,48 @@ public final class AudiobookPlayer {
         sleepDeadlineMs = 0L;
     }
 
-    /** 仅当正在播放指定 cacheKey 的书籍时停止（删书保护用）。 */
+    /** 仅当正在播放指定 cacheKey 的书籍时停止并清理其听书断点（删书保护用）。 */
     public void stopIfBook(String bookKey) {
         OnlineBook.Opened b = currentBook;
         if (b != null && bookKey != null && bookKey.equals(b.cacheKey())) {
-            stop();
+            abandonSharedAudioFocus();
+            beginNewSession();
+            state = State.STOPPED;
+            mode = Mode.NONE;
+            currentSpokenText = "";
+            currentParagraphIndex = -1;
+            lastError = "";
+            activeNativePcm = null;
+            sleepMode = TtsPrefs.SLEEP_OFF;
+            sleepDeadlineMs = 0L;
             currentBook = null;
+        }
+        if (bookKey != null && !bookKey.isBlank()) {
+            AudioProgressStore.remove(bookKey);
+        }
+    }
+
+    /** 立即把当前播放位置（章节 / 段落 / 原生音频毫秒与比例）同步写入磁盘。 */
+    public void flushProgressNow() {
+        OnlineBook.Opened b = currentBook;
+        if (b == null) return;
+        State s = state;
+        if (s != State.PLAYING && s != State.PAUSED && s != State.LOADING) return;
+        String key = b.cacheKey();
+        if (key == null || key.isBlank()) return;
+        int chap = currentChapter;
+        Mode m = mode;
+        if (m == Mode.NATIVE_AUDIO) {
+            long pos = pcmPlayer.positionMs();
+            long dur = pcmPlayer.durationMs();
+            if (dur > 0L) {
+                float frac = Math.max(0f, Math.min(1f, (float) ((double) pos / (double) dur)));
+                AudioProgressStore.save(key, chap, 0, pos, dur, frac);
+                lastProgressSavedAtMs = System.currentTimeMillis();
+            }
+        } else if (m == Mode.TTS_AUDIO || m == Mode.TTS_NARRATOR) {
+            AudioProgressStore.save(key, chap, Math.max(0, currentSegmentIndex), 0L, 0L, 0f);
+            lastProgressSavedAtMs = System.currentTimeMillis();
         }
     }
 
@@ -275,7 +344,10 @@ public final class AudiobookPlayer {
         OnlineBook.Opened b = currentBook;
         if (b == null) return;
         if (currentChapter > 0) {
-            start(b, currentChapter - 1, null, 0);
+            int next = currentChapter - 1;
+            ProgressStore.set(b.cacheKey(), next, 0);
+            AudioProgressStore.save(b.cacheKey(), next, 0, 0L, 0L, 0f);
+            start(b, next, null, 0);
         }
     }
 
@@ -283,21 +355,35 @@ public final class AudiobookPlayer {
         OnlineBook.Opened b = currentBook;
         if (b == null) return;
         if (currentChapter + 1 < b.chapterCount()) {
-            start(b, currentChapter + 1, null, 0);
+            int next = currentChapter + 1;
+            ProgressStore.set(b.cacheKey(), next, 0);
+            AudioProgressStore.save(b.cacheKey(), next, 0, 0L, 0L, 0f);
+            start(b, next, null, 0);
         }
     }
 
     public void jumpChapter(int chapterIndex) {
         OnlineBook.Opened b = currentBook;
         if (b == null) return;
-        start(b, chapterIndex, null, 0);
+        int next = Math.max(0, Math.min(b.chapterCount() - 1, chapterIndex));
+        ProgressStore.set(b.cacheKey(), next, 0);
+        AudioProgressStore.save(b.cacheKey(), next, 0, 0L, 0L, 0f);
+        start(b, next, null, 0);
     }
 
     /** 原生有声章节进度定位（0.0 – 1.0）。 */
     public void seekAudioFraction(float fraction) {
         AudioDecoder.DecodedPcm pcm = activeNativePcm;
         if (mode != Mode.NATIVE_AUDIO || pcm == null) return;
-        pcmPlayer.seekFraction(fraction, pcm.pcm().length, pcm.format().getFrameSize());
+        float clamped = Math.max(0f, Math.min(0.999f, fraction));
+        pcmPlayer.seekFraction(clamped, pcm.pcm().length, pcm.format().getFrameSize());
+        OnlineBook.Opened b = currentBook;
+        if (b != null) {
+            long dur = pcm.durationMs();
+            long pos = Math.round(dur * (double) clamped);
+            AudioProgressStore.save(b.cacheKey(), currentChapter, 0, pos, dur, clamped);
+            lastProgressSavedAtMs = System.currentTimeMillis();
+        }
     }
 
     /** 设置定时关闭：0=关闭，-1=播完本章后停止，>0=倒计时分钟数。 */
@@ -314,11 +400,12 @@ public final class AudiobookPlayer {
         }
     }
 
-    /** 在引擎配置或倍速变化后，立刻对当前播放生效（原生音频与 TTS 均重新按新倍速续播当前段）。 */
+    /** 在引擎配置或倍速变化后，立刻对当前播放生效（原生音频按当前进度比例续播、TTS 续播当前段）。 */
     public void applySettingsChange() {
         if (!isActive() || currentBook == null) return;
-        // 仅音量变动时 PcmAudioPlayer 会实时读取 TtsPrefs.volume()，无需重启；倍速/引擎变动时重启当前段
-        start(currentBook, currentChapter, null, currentSegmentIndex);
+        // 仅音量变动时 PcmAudioPlayer 会实时读取 TtsPrefs.volume()，无需重启；倍速/引擎变动时保进度重启
+        flushProgressNow();
+        startOrResume(currentBook, currentChapter, null);
     }
 
     /** 试听当前配置的 TTS 引擎（后台合成并播放一句示例，结果通过回调返回，null 表示成功）。 */
@@ -388,10 +475,12 @@ public final class AudiobookPlayer {
     }
 
     private void runBookLoop(long session, OnlineBook.Opened book, int startChap,
-                             String initialCachedText, int startSegment) {
+                             String initialCachedText, int startSegment,
+                             AudioProgressStore.Spot initialResumeAudio) {
         int chapIdx = startChap;
         String cachedTextHint = initialCachedText;
         int segStart = startSegment;
+        AudioProgressStore.Spot resumeAudio = initialResumeAudio != null ? initialResumeAudio : AudioProgressStore.Spot.NONE;
 
         while (session == sessionSeq.get() && chapIdx >= 0 && chapIdx < book.chapterCount()) {
             if (isSleepExpired()) {
@@ -428,7 +517,7 @@ public final class AudiobookPlayer {
 
             boolean completedChapter;
             if (nativeAudio != null && nativeAudio.hasContent()) {
-                completedChapter = playNativeAudioChapter(session, book, chapIdx, nativeAudio);
+                completedChapter = playNativeAudioChapter(session, book, chapIdx, nativeAudio, resumeAudio);
             } else {
                 String text = loadOrFetchChapterText(book, chapIdx, cachedTextHint);
                 cachedTextHint = null;
@@ -441,17 +530,30 @@ public final class AudiobookPlayer {
             }
 
             segStart = 0;
+            resumeAudio = AudioProgressStore.Spot.NONE;
             if (!completedChapter || session != sessionSeq.get()) {
                 return;
             }
 
             // 本章播完，检查「播完本章停止」与定时关闭
             if (sleepMode == TtsPrefs.SLEEP_AFTER_CHAPTER || isSleepExpired()) {
+                if (chapIdx + 1 < book.chapterCount()) {
+                    ProgressStore.set(book.cacheKey(), chapIdx + 1, 0);
+                    AudioProgressStore.save(book.cacheKey(), chapIdx + 1, 0, 0L, 0L, 0f);
+                } else {
+                    AudioProgressStore.save(book.cacheKey(), chapIdx, 0, 0L, 0L, 0f);
+                }
                 finishBySleep(session);
                 return;
             }
 
             if (!TtsPrefs.isAutoNextChapter() || chapIdx + 1 >= book.chapterCount()) {
+                if (chapIdx + 1 < book.chapterCount()) {
+                    ProgressStore.set(book.cacheKey(), chapIdx + 1, 0);
+                    AudioProgressStore.save(book.cacheKey(), chapIdx + 1, 0, 0L, 0L, 0f);
+                } else {
+                    AudioProgressStore.save(book.cacheKey(), chapIdx, 0, 0L, 0L, 0f);
+                }
                 if (session == sessionSeq.get()) {
                     state = State.STOPPED;
                     mode = Mode.NONE;
@@ -463,11 +565,13 @@ public final class AudiobookPlayer {
 
             chapIdx++;
             ProgressStore.set(book.cacheKey(), chapIdx, 0);
+            AudioProgressStore.save(book.cacheKey(), chapIdx, 0, 0L, 0L, 0f);
         }
     }
 
     private boolean playNativeAudioChapter(long session, OnlineBook.Opened book, int chapIdx,
-                                           OnlineBook.ChapterAudio audio) {
+                                           OnlineBook.ChapterAudio audio,
+                                           AudioProgressStore.Spot resumeSpot) {
         this.mode = Mode.NATIVE_AUDIO;
         this.activeEngineLabel = book.source != null ? book.source.name() : "有声音频";
         this.currentSegments = List.of();
@@ -493,6 +597,11 @@ public final class AudiobookPlayer {
             }
             if (session != sessionSeq.get()) return false;
 
+            long totalDurMs = decoded.durationMs();
+            long startPosMs = (resumeSpot != null && resumeSpot.isPresent() && resumeSpot.chapter() == chapIdx)
+                    ? resumeSpot.resolveResumePositionMs(totalDurMs, RESUME_REWIND_MS)
+                    : 0L;
+
             this.activeNativePcm = decoded;
             this.pcmPlayer.reset();
             this.state = paused.get() ? State.PAUSED : State.PLAYING;
@@ -503,12 +612,29 @@ public final class AudiobookPlayer {
                 OnlineBook.saveChapter(book.dir(), book.source.sourceKey(), chapIdx, audio.transcript());
             }
 
-            boolean done = pcmPlayer.playBlocking(decoded, TtsPrefs::volume,
-                    () -> session != sessionSeq.get() || isSleepExpired());
+            String bookKey = book.cacheKey();
+            if (totalDurMs > 0L) {
+                float initFrac = Math.max(0f, Math.min(1f, (float) ((double) startPosMs / (double) totalDurMs)));
+                AudioProgressStore.save(bookKey, chapIdx, 0, startPosMs, totalDurMs, initFrac);
+                lastProgressSavedAtMs = System.currentTimeMillis();
+            }
+
+            boolean done = pcmPlayer.playBlocking(decoded, startPosMs, TtsPrefs::volume,
+                    () -> session != sessionSeq.get() || isSleepExpired(),
+                    posMs -> maybeSaveNativeProgress(bookKey, chapIdx, posMs, totalDurMs));
+            long finalPos = pcmPlayer.positionMs();
             this.activeNativePcm = null;
             if (isSleepExpired()) {
+                if (totalDurMs > 0L && finalPos < totalDurMs - 1_500L) {
+                    float f = Math.max(0f, Math.min(1f, (float) ((double) finalPos / (double) totalDurMs)));
+                    AudioProgressStore.save(bookKey, chapIdx, 0, finalPos, totalDurMs, f);
+                }
                 finishBySleep(session);
                 return false;
+            }
+            if (!done && totalDurMs > 0L && finalPos > 0L && finalPos < totalDurMs - 1_000L) {
+                float f = Math.max(0f, Math.min(1f, (float) ((double) finalPos / (double) totalDurMs)));
+                AudioProgressStore.save(bookKey, chapIdx, 0, finalPos, totalDurMs, f);
             }
             return done && session == sessionSeq.get();
         } catch (Throwable t) {
@@ -516,6 +642,15 @@ public final class AudiobookPlayer {
             failSession(session, "有声音频播放失败: " + (t.getMessage() == null ? t.toString() : t.getMessage()));
             return false;
         }
+    }
+
+    private void maybeSaveNativeProgress(String bookKey, int chapIdx, long posMs, long totalDurMs) {
+        if (totalDurMs <= 0L) return;
+        long now = System.currentTimeMillis();
+        if (now - lastProgressSavedAtMs < PROGRESS_SAVE_INTERVAL_MS) return;
+        lastProgressSavedAtMs = now;
+        float frac = Math.max(0f, Math.min(1f, (float) ((double) posMs / (double) totalDurMs)));
+        AudioProgressStore.save(bookKey, chapIdx, 0, posMs, totalDurMs, frac);
     }
 
     private boolean playTtsChapter(long session, OnlineBook.Opened book, int chapIdx,
@@ -537,8 +672,10 @@ public final class AudiobookPlayer {
         }
 
         int idx = Math.max(0, Math.min(segments.size() - 1, startSeg));
+        String bookKey = book.cacheKey();
         while (idx < segments.size() && session == sessionSeq.get()) {
             if (isSleepExpired()) {
+                AudioProgressStore.save(bookKey, chapIdx, idx, 0L, 0L, 0f);
                 finishBySleep(session);
                 return false;
             }
@@ -546,6 +683,11 @@ public final class AudiobookPlayer {
             this.currentSegmentIndex = idx;
             this.currentSpokenText = seg.text();
             this.currentParagraphIndex = seg.paragraphIndex();
+            long now = System.currentTimeMillis();
+            if (idx == startSeg || now - lastProgressSavedAtMs >= 2_000L) {
+                lastProgressSavedAtMs = now;
+                AudioProgressStore.save(bookKey, chapIdx, idx, 0L, 0L, 0f);
+            }
 
             if (useNarrator) {
                 if (!playNarratorSegment(session, seg)) return false;

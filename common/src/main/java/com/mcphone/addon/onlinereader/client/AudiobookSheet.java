@@ -231,7 +231,7 @@ final class AudiobookSheet extends AbstractModernWidget {
             int chap = snap.book() != null ? snap.chapterIndex() : fallbackChapter;
             String textHint = (snap.book() == null) ? fallbackChapterText : null;
             if (target != null) {
-                player.start(target, chap, textHint, 0);
+                player.startOrResume(target, chap, textHint);
             } else {
                 notifyToast(tr("mcphoneonlinereader.audio.no_book", "请先打开一本书再开始听书"));
             }

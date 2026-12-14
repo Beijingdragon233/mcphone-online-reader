@@ -74,5 +74,9 @@ public final class AppPaths {
     public static Path ttsPrefsFile() {
         return ROOT.resolve("tts.json");
     }
+
+    public static Path audioProgressFile() {
+        return ROOT.resolve("audio_progress.json");
+    }
 }
 

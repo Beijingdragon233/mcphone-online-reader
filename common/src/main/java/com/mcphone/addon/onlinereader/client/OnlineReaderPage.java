@@ -153,6 +153,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
         rssTab.onHidden();
         EmbeddedWebViewWidget.disposeWarmPool();
         OnlineHttpClient.flushCookiesNow();
+        AudiobookPlayer.get().flushProgressNow();
         saveProgress();
         super.onClose();
     }
@@ -937,7 +938,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
         AudiobookPlayer.Snapshot snap = player.snapshot();
         String textHint = activeReaderView != null ? activeReaderView.chapterText() : null;
         if (!snap.isForBook(bookKey) || snap.state() == AudiobookPlayer.State.STOPPED) {
-            player.start(book, chapter, textHint, 0);
+            player.startOrResume(book, chapter, textHint);
         }
         final Overlays.Sheet[] ref = new Overlays.Sheet[1];
         AudiobookSheet sheet = new AudiobookSheet(

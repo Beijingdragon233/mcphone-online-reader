@@ -2205,9 +2205,33 @@ public class OnlineRuleTest {
                 eq(parsedVols.get(1).volume(), "第一卷 黎明", "正文第 2 章延续第一卷");
                 eq(parsedVols.get(2).volume(), "第二卷 远征", "正文第 3 章切换至第二卷");
             }
+
+            // 听书断点持久化（原生音频毫秒/比例 + 倍速比例续播 + TTS 段落 + 重启重读 + 删书清理）
+            Path audioProgFile = tmp.resolve("audio_progress.json");
+            com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.configureStorage(audioProgFile);
+            com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.save(
+                    "book-fanqie-1", 5, 0, 120_000L, 240_000L, 0.5f);
+            com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.save(
+                    "book-tts-2", 12, 34, 0L, 0L, 0f);
+            // 模拟重启清空内存缓存后重新读盘
+            com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.configureStorage(audioProgFile);
+            var fqSpot = com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.get("book-fanqie-1");
+            check(fqSpot.isPresent() && fqSpot.chapter() == 5 && fqSpot.positionMs() == 120_000L,
+                    "原生音频听书进度跨重启正确持久化并还原");
+            eq(fqSpot.resolveResumePositionMs(240_000L, 1_500L), 118_500L,
+                    "同倍速续播按 1.5s 回退缓冲精准定位");
+            eq(fqSpot.resolveResumePositionMs(192_000L, 1_500L), 94_500L,
+                    "切换倍速后按比例精准定位并带回退缓冲");
+            var ttsSpot = com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.get("book-tts-2");
+            check(ttsSpot.isPresent() && ttsSpot.chapter() == 12 && ttsSpot.segment() == 34,
+                    "TTS 分段听书进度跨重启正确持久化并还原");
+            com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.remove("book-fanqie-1");
+            check(!com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.get("book-fanqie-1").isPresent(),
+                    "删书时同步清除听书进度");
         } catch (Exception e) {
             check(false, "audiobookAndTtsTest 不应抛异常: " + e);
         } finally {
+            com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.configureStorage(null);
             com.mcphone.addon.onlinereader.data.audio.TtsPrefs.configureStorage(null);
             com.mcphone.addon.onlinereader.api.ModTtsRegistry.clearForTest();
             com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.clearForTest();

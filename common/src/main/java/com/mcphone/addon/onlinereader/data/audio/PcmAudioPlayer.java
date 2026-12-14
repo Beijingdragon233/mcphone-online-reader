@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
+import java.util.function.LongConsumer;
 
 /**
  * 基于 JDK {@link SourceDataLine} 的独立后台 PCM 音频播放器：
@@ -90,6 +91,21 @@ public final class PcmAudioPlayer {
     public boolean playBlocking(AudioDecoder.DecodedPcm decoded,
                                 DoubleSupplier volumeSupplier,
                                 BooleanSupplier extraStopCheck) throws IOException {
+        return playBlocking(decoded, 0L, volumeSupplier, extraStopCheck, null);
+    }
+
+    /**
+     * 阻塞播放一段解码后的 16-bit LE PCM 音频（支持指定起始毫秒偏移与位置回调）。
+     *
+     * @param startPositionMs 起始播放位置（毫秒，{@code <= 0} 从头播）
+     * @param onPositionTick  可选位置回调（每写完一个切片回调当前播放毫秒）
+     * @return {@code true} 表示完整播完，{@code false} 表示被主动取消/切段
+     */
+    public boolean playBlocking(AudioDecoder.DecodedPcm decoded,
+                                long startPositionMs,
+                                DoubleSupplier volumeSupplier,
+                                BooleanSupplier extraStopCheck,
+                                LongConsumer onPositionTick) throws IOException {
         if (decoded == null || decoded.pcm() == null || decoded.pcm().length == 0) {
             return true;
         }
@@ -99,7 +115,16 @@ public final class PcmAudioPlayer {
         double bytesPerMs = (fmt.getSampleRate() * frameSize) / 1000.0;
         long totalMs = decoded.durationMs();
         durationMs.set(totalMs);
-        positionMs.set(0L);
+
+        int initPos = 0;
+        if (startPositionMs > 0L && bytesPerMs > 0.0) {
+            long rawByte = Math.round(startPositionMs * bytesPerMs);
+            int maxStart = Math.max(0, pcm.length - frameSize);
+            int clamped = (int) Math.max(0L, Math.min(maxStart, rawByte));
+            initPos = (clamped / frameSize) * frameSize;
+        }
+        long initMs = bytesPerMs > 0.0 ? Math.min(totalMs, Math.round(initPos / bytesPerMs)) : 0L;
+        positionMs.set(initMs);
         pendingSeekByte.set(-1);
 
         SourceDataLine line = openLine(fmt);
@@ -111,7 +136,7 @@ public final class PcmAudioPlayer {
             int chunkBytes = chunkFrames * frameSize;
             byte[] scaled = new byte[chunkBytes];
 
-            int pos = 0;
+            int pos = initPos;
             while (pos < pcm.length) {
                 if (cancelled.get() || Thread.currentThread().isInterrupted()
                         || (extraStopCheck != null && extraStopCheck.getAsBoolean())) {
@@ -122,7 +147,11 @@ public final class PcmAudioPlayer {
                 int seek = pendingSeekByte.getAndSet(-1);
                 if (seek >= 0) {
                     pos = Math.max(0, Math.min(pcm.length, (seek / frameSize) * frameSize));
-                    positionMs.set(bytesPerMs > 0 ? Math.round(pos / bytesPerMs) : 0L);
+                    long curMs = bytesPerMs > 0 ? Math.round(pos / bytesPerMs) : 0L;
+                    positionMs.set(curMs);
+                    if (onPositionTick != null) {
+                        try { onPositionTick.accept(curMs); } catch (Throwable ignored) {}
+                    }
                     continue;
                 }
                 if (paused.get()) {
@@ -143,7 +172,11 @@ public final class PcmAudioPlayer {
                 AudioDecoder.scalePcm16Le(pcm, pos, len, scaled, vol);
                 int written = line.write(scaled, 0, len);
                 pos += Math.max(len, written);
-                positionMs.set(bytesPerMs > 0 ? Math.min(totalMs, Math.round(pos / bytesPerMs)) : 0L);
+                long curMs = bytesPerMs > 0 ? Math.min(totalMs, Math.round(pos / bytesPerMs)) : 0L;
+                positionMs.set(curMs);
+                if (onPositionTick != null) {
+                    try { onPositionTick.accept(curMs); } catch (Throwable ignored) {}
+                }
             }
 
             if (cancelled.get() || (extraStopCheck != null && extraStopCheck.getAsBoolean())) {
