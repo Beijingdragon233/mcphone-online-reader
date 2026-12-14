@@ -951,6 +951,8 @@ public final class OnlineBook {
                     SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.CHAPTER, e);
                     throw e;
                 }
+                OnlineReaderAddon.warn("模组书源原生听书拉取失败（已回退 TTS）{} ({}): {}",
+                        src.name(), chapter.url(), e.getMessage());
                 return null;
             } catch (Throwable t) {
                 if (src.isAudioSource()) {
@@ -958,6 +960,8 @@ public final class OnlineBook {
                     SourceDiagnostics.recordFailure(src.sourceKey(), src.name(), SourceDiagnostics.Stage.CHAPTER, ioe);
                     throw ioe;
                 }
+                OnlineReaderAddon.warn("模组书源原生听书异常（已回退 TTS）{} ({}): {}",
+                        src.name(), chapter.url(), t.toString());
                 return null;
             }
         }
