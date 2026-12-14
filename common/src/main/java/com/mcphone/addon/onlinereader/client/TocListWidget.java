@@ -371,7 +371,8 @@ final class TocListWidget extends VList {
                 ? p.accentColor()
                 : (finishedVol ? AeroPalette.scaleAlpha(p.textSecondary(), 0.92f) : p.textPrimary());
         int textX = rx + 12;
-        g.drawText(g.ellipsize(row.title(), Math.max(8, right - textX)), textX, textY, titleColor);
+        int availW = Math.max(8, right - textX);
+        Ui.marqueeText(g, row.title(), textX, textY, availW, titleColor, 20f, 1.4f, 22);
     }
 
     private void drawChapterRow(AeroGraphics g, DisplayRow row, int rx, int ry, int rw, boolean hov) {
@@ -401,8 +402,13 @@ final class TocListWidget extends VList {
             right -= bw + 5;
         }
         int textX = rx + 6 + indent;
+        int availW = Math.max(8, right - textX);
         int color = active ? p.accentColor() : (read ? AeroPalette.scaleAlpha(p.textSecondary(), 0.85f) : p.textPrimary());
-        g.drawText(g.ellipsize(row.title(), Math.max(8, right - textX)), textX, textY, color);
+        if (active || hov) {
+            Ui.marqueeText(g, row.title(), textX, textY, availW, color, 22f, 1.2f, 20);
+        } else {
+            g.drawText(g.ellipsize(row.title(), availW), textX, textY, color);
+        }
     }
 
     /** 绘制精致的 5px 折叠指示箭头（折叠朝右 ▸，展开朝下 ▾）。 */

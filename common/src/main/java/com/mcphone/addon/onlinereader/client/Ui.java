@@ -154,6 +154,38 @@ final class Ui {
     }
 
     /**
+     * 单行无缝循环跑马灯文字绘制：未超宽时静态绘制；超宽时先在起点停顿，随后匀速向左无缝循环滚动。
+     */
+    static void marqueeText(AeroGraphics g, String text, int x, int y, int maxW, int color,
+                            float speedPxPerSec, float pauseSec, int gapPx) {
+        if (text == null || text.isEmpty() || maxW <= 0) return;
+        Font font = g.font();
+        int textW = font != null ? font.width(text) : tw(text);
+        if (textW <= maxW) {
+            g.drawText(text, x, y, color);
+            return;
+        }
+        int gap = Math.max(12, gapPx);
+        int span = textW + gap;
+        float speed = Math.max(8f, speedPxPerSec);
+        float pause = Math.max(0f, pauseSec);
+        double cycleSec = pause + (span / (double) speed);
+        double nowSec = System.nanoTime() / 1_000_000_000.0;
+        double phase = nowSec % cycleSec;
+        int offset = phase <= pause
+                ? 0
+                : Math.min(span, (int) Math.floor((phase - pause) * speed));
+
+        g.clipped(x, y - 1, maxW, LINE_H + 2, () -> {
+            int drawX = x - offset;
+            g.drawText(text, drawX, y, color);
+            if (drawX + span < x + maxW) {
+                g.drawText(text, drawX + span, y, color);
+            }
+        });
+    }
+
+    /**
      * 按像素宽度折行（CJK 逐字、英文优先在空格处断行）。超出 maxLines 时末行以「…」收尾。
      */
     static List<String> wrap(String text, int maxW, int maxLines) {

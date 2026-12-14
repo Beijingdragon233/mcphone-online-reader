@@ -831,7 +831,8 @@ final class ReaderTextView extends AbstractModernWidget {
                 rightCursor = ax - 3;
             }
             Ui.text(g, pctLabel, rightCursor - pctW, hdrY, subtleColor);
-            Ui.text(g, g.ellipsize(chapName, Math.max(12, rightCursor - pctW - 5 - chapStartX)), chapStartX, hdrY, subtleColor);
+            int chapAvailW = Math.max(12, rightCursor - pctW - 5 - chapStartX);
+            Ui.marqueeText(g, chapName, chapStartX, hdrY, chapAvailW, subtleColor, 18f, 1.8f, 24);
             Ui.hline(g, tx, y + HEADER_H, totalW, AeroPalette.withAlpha(textColor, 0x18));
         }
 
@@ -937,7 +938,8 @@ final class ReaderTextView extends AbstractModernWidget {
                 String counter = (shownChap + 1) + "/" + totalChapters;
                 int cw = font.width(counter);
                 Ui.text(g, counter, x + width - cw - 8, top + 5, p.accentColor());
-                Ui.text(g, g.ellipsize(previewTitle, Math.max(14, width - cw - 20)), x + 8, top + 5, p.textPrimary());
+                Ui.marqueeText(g, previewTitle, x + 8, top + 5, Math.max(14, width - cw - 20),
+                        p.textPrimary(), 20f, 1.4f, 22);
 
                 prevChapBtn.render(g);
                 renderSeekTrack(g, p);
