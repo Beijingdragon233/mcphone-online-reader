@@ -86,6 +86,47 @@ public final class TextSegmenter {
         return Math.max(600L, Math.min(60_000L, ms));
     }
 
+    /**
+     * 为有序朗读片段构建按预估朗读时长加权的累计时间比例表（每项值域 {@code (0, 1]}，末项为 {@code 1.0}）。
+     * 用于为整章连续的原生音频流（如番茄 AI 听书）实时映射当前在读段落。
+     */
+    public static double[] buildTimelineFractions(List<Segment> segments) {
+        if (segments == null || segments.isEmpty()) return new double[0];
+        int n = segments.size();
+        double[] weights = new double[n];
+        double total = 0.0;
+        for (int i = 0; i < n; i++) {
+            double w = Math.max(200.0, estimateDurationMs(segments.get(i).text(), 1.0f));
+            weights[i] = w;
+            total += w;
+        }
+        double[] cumEnd = new double[n];
+        double acc = 0.0;
+        for (int i = 0; i < n; i++) {
+            acc += weights[i];
+            cumEnd[i] = (i == n - 1) ? 1.0 : (acc / total);
+        }
+        return cumEnd;
+    }
+
+    /** O(log N) 二分定位音频进度比例 {@code fraction ∈ [0, 1]} 对应的朗读片段下标。 */
+    public static int locateSegmentAtFraction(double[] cumEndFractions, double fraction) {
+        if (cumEndFractions == null || cumEndFractions.length == 0) return -1;
+        if (fraction <= 0.0) return 0;
+        if (fraction >= 1.0) return cumEndFractions.length - 1;
+        int lo = 0;
+        int hi = cumEndFractions.length - 1;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (cumEndFractions[mid] <= fraction) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+
     private static List<String> splitLongParagraph(String paragraph) {
         List<String> chunks = new ArrayList<>();
         int start = 0;

@@ -104,6 +104,8 @@ final class ReaderTextView extends AbstractModernWidget {
     // 听书朗读同步高亮 & 纯有声章节态
     private String activeBookKey = "";
     private String spokenText = "";
+    private double spokenHintFraction = -1.0;
+    private boolean pendingSpokenAutoFollow;
     private Set<Integer> spokenLineSet = Set.of();
     private boolean audioOnlyChapter;
 
@@ -266,11 +268,32 @@ final class ReaderTextView extends AbstractModernWidget {
 
     /** 同步听书当前朗读片段高亮；{@code autoFollow == true} 时自动翻到该段所在页。 */
     void setSpokenHighlight(String text, boolean autoFollow) {
+        setSpokenHighlight(text, -1.0, autoFollow);
+    }
+
+    /**
+     * 同步听书当前朗读片段高亮（支持按朗读进度比例 {@code hintFraction ∈ [0, 1]} 就近消歧，
+     * 避免全章重复短句如「嗯。」误跳回章首）。
+     */
+    void setSpokenHighlight(String text, double hintFraction, boolean autoFollow) {
         String clean = text == null ? "" : text.trim();
-        if (clean.equals(this.spokenText) && (!autoFollow || !spokenLineSet.isEmpty())) {
+        double normHint = (hintFraction >= 0.0 && hintFraction <= 1.0) ? hintFraction : -1.0;
+        if (clean.equals(this.spokenText)
+                && Math.abs(normHint - this.spokenHintFraction) < 0.02
+                && (!autoFollow || !spokenLineSet.isEmpty())) {
             return;
         }
         this.spokenText = clean;
+        this.spokenHintFraction = normHint;
+        if (clean.isEmpty()) {
+            this.pendingSpokenAutoFollow = false;
+            this.spokenLineSet = Set.of();
+            return;
+        }
+        if (lineTexts.isEmpty()) {
+            this.pendingSpokenAutoFollow = this.pendingSpokenAutoFollow || autoFollow;
+            return;
+        }
         recomputeSpokenHighlight(autoFollow);
     }
 
@@ -297,7 +320,7 @@ final class ReaderTextView extends AbstractModernWidget {
             joined.append(stripForMatch(lineTexts.get(i)));
         }
         String hay = joined.toString();
-        int matchPos = hay.indexOf(probe);
+        int matchPos = findBestMatchOffset(hay, probe, spokenHintFraction);
         if (matchPos >= 0) {
             int matchEnd = matchPos + needle.length();
             if (!tailProbe.isEmpty()) {
@@ -325,6 +348,27 @@ final class ReaderTextView extends AbstractModernWidget {
         if (autoFollow) {
             jumpToLine(startLine);
         }
+    }
+
+    /** 若存在多个相同匹配片段且提供了进度提示，则选择距预期字符偏移最近的命中位置。 */
+    private static int findBestMatchOffset(String hay, String probe, double hintFraction) {
+        int first = hay.indexOf(probe);
+        if (first < 0 || hintFraction < 0.0) return first;
+        int second = hay.indexOf(probe, first + 1);
+        if (second < 0) return first;
+        int expected = (int) Math.round(hay.length() * hintFraction);
+        int bestPos = first;
+        int bestDist = Math.abs(first - expected);
+        int cur = second;
+        while (cur >= 0) {
+            int dist = Math.abs(cur - expected);
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestPos = cur;
+            }
+            cur = hay.indexOf(probe, cur + 1);
+        }
+        return bestPos;
     }
 
     private static String stripForMatch(String s) {
@@ -601,7 +645,9 @@ final class ReaderTextView extends AbstractModernWidget {
             recomputeSearchMatches(false);
         }
         if (!spokenText.isEmpty()) {
-            recomputeSpokenHighlight(false);
+            boolean follow = pendingSpokenAutoFollow;
+            pendingSpokenAutoFollow = false;
+            recomputeSpokenHighlight(follow);
         }
     }
 

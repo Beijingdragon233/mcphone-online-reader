@@ -749,6 +749,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
 
             @Override
             public void onLeave() {
+                HostReaderKeys.resetHudEdge();
                 saveProgress();
                 shelfTab.reload();
             }
@@ -985,12 +986,15 @@ public final class OnlineReaderPage extends ModernPhonePage {
             return;
         }
         lastSyncedAudioChapter = audioChap;
-        if (audioChap == chapter && snap.mode() != AudiobookPlayer.Mode.NATIVE_AUDIO) {
+        if (audioChap == chapter && !snap.currentText().isBlank() && snap.totalSegments() > 0) {
             boolean segChanged = snap.segmentIndex() != lastSyncedAudioSegment;
             lastSyncedAudioSegment = snap.segmentIndex();
-            activeReaderView.setSpokenHighlight(snap.currentText(), segChanged);
+            double hintFrac = snap.totalSegments() > 1
+                    ? (double) snap.segmentIndex() / (double) (snap.totalSegments() - 1)
+                    : 0.0;
+            activeReaderView.setSpokenHighlight(snap.currentText(), hintFrac, segChanged);
         } else {
-            activeReaderView.setSpokenHighlight("", false);
+            activeReaderView.setSpokenHighlight("", -1.0, false);
         }
     }
 
@@ -1103,6 +1107,13 @@ public final class OnlineReaderPage extends ModernPhonePage {
         @Override
         public void render(AeroGraphics g) {
             if (!visible) return;
+            // 副手 HUD 挂机阅读时不会调用 screen.tick()，在渲染帧同步听书高亮/自动翻页与主模组翻页按键
+            syncAudiobookWithReader();
+            if (!textView.isMenuOpen() && !textView.isSearchOpen()) {
+                int hudDir = HostReaderKeys.pollHudDirection();
+                if (hudDir < 0) previousPage();
+                else if (hudDir > 0) nextPage();
+            }
             if (tabletActive && sidebarOpen) {
                 sidebarToc.render(g);
             }
@@ -1181,13 +1192,15 @@ public final class OnlineReaderPage extends ModernPhonePage {
                 return true;
             }
             if (textView.isMenuOpen()) return false;
-            if (ModernKeyCodes.isLeft(keyCode, scanCode)
+            if (HostReaderKeys.matchesPrev(keyCode, scanCode)
+                    || ModernKeyCodes.isLeft(keyCode, scanCode)
                     || ModernKeyCodes.isUp(keyCode, scanCode)
                     || isPageUp(keyCode, scanCode)) {
                 previousPage();
                 return true;
             }
-            if (ModernKeyCodes.isRight(keyCode, scanCode)
+            if (HostReaderKeys.matchesNext(keyCode, scanCode)
+                    || ModernKeyCodes.isRight(keyCode, scanCode)
                     || ModernKeyCodes.isDown(keyCode, scanCode)
                     || isPageDown(keyCode, scanCode)
                     || isSpace(keyCode, scanCode)) {

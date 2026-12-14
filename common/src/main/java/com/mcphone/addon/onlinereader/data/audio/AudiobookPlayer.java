@@ -102,6 +102,7 @@ public final class AudiobookPlayer {
     private volatile String activeEngineLabel = "";
     private volatile String lastError = "";
     private volatile AudioDecoder.DecodedPcm activeNativePcm;
+    private volatile double[] activeNativeTimeline = new double[0];
 
     // 定时关闭
     private volatile int sleepMode = TtsPrefs.SLEEP_OFF;
@@ -196,6 +197,7 @@ public final class AudiobookPlayer {
         this.currentParagraphIndex = -1;
         this.lastError = "";
         this.activeNativePcm = null;
+        this.activeNativeTimeline = new double[0];
         this.state = State.LOADING;
         this.paused.set(false);
         this.activeEngineLabel = describeConfiguredEngine();
@@ -254,6 +256,7 @@ public final class AudiobookPlayer {
         currentParagraphIndex = -1;
         lastError = "";
         activeNativePcm = null;
+        activeNativeTimeline = new double[0];
         sleepMode = TtsPrefs.SLEEP_OFF;
         sleepDeadlineMs = 0L;
     }
@@ -381,6 +384,7 @@ public final class AudiobookPlayer {
         if (b != null) {
             long dur = pcm.durationMs();
             long pos = Math.round(dur * (double) clamped);
+            updateNativeSpokenSegment(clamped);
             AudioProgressStore.save(b.cacheKey(), currentChapter, 0, pos, dur, clamped);
             lastProgressSavedAtMs = System.currentTimeMillis();
         }
@@ -517,7 +521,8 @@ public final class AudiobookPlayer {
 
             boolean completedChapter;
             if (nativeAudio != null && nativeAudio.hasContent()) {
-                completedChapter = playNativeAudioChapter(session, book, chapIdx, nativeAudio, resumeAudio);
+                completedChapter = playNativeAudioChapter(session, book, chapIdx, nativeAudio, resumeAudio, cachedTextHint);
+                cachedTextHint = null;
             } else {
                 String text = loadOrFetchChapterText(book, chapIdx, cachedTextHint);
                 cachedTextHint = null;
@@ -571,13 +576,15 @@ public final class AudiobookPlayer {
 
     private boolean playNativeAudioChapter(long session, OnlineBook.Opened book, int chapIdx,
                                            OnlineBook.ChapterAudio audio,
-                                           AudioProgressStore.Spot resumeSpot) {
+                                           AudioProgressStore.Spot resumeSpot,
+                                           String cachedTextHint) {
         this.mode = Mode.NATIVE_AUDIO;
         this.activeEngineLabel = book.source != null ? book.source.name() : "有声音频";
         this.currentSegments = List.of();
         this.currentSegmentIndex = 0;
         this.currentSpokenText = audio.transcript().isBlank() ? currentChapterTitle : audio.transcript();
         this.currentParagraphIndex = -1;
+        this.activeNativeTimeline = new double[0];
 
         try {
             byte[] rawBytes = audio.audioBytes();
@@ -597,6 +604,19 @@ public final class AudiobookPlayer {
             }
             if (session != sessionSeq.get()) return false;
 
+            // 构建正文时间轴，用于原生有声书（如番茄 AI 听书）实时高亮在读段落与自动翻页
+            String syncText = audio.transcript();
+            if (syncText.isBlank()) {
+                syncText = tryLoadTextForSync(book, chapIdx, cachedTextHint);
+            }
+            if (!syncText.isBlank()) {
+                List<TextSegmenter.Segment> segs = TextSegmenter.segment(currentChapterTitle, syncText);
+                if (!segs.isEmpty()) {
+                    this.currentSegments = segs;
+                    this.activeNativeTimeline = TextSegmenter.buildTimelineFractions(segs);
+                }
+            }
+
             long totalDurMs = decoded.durationMs();
             long startPosMs = (resumeSpot != null && resumeSpot.isPresent() && resumeSpot.chapter() == chapIdx)
                     ? resumeSpot.resolveResumePositionMs(totalDurMs, RESUME_REWIND_MS)
@@ -606,6 +626,9 @@ public final class AudiobookPlayer {
             this.pcmPlayer.reset();
             this.state = paused.get() ? State.PAUSED : State.PLAYING;
             if (paused.get()) pcmPlayer.setPaused(true);
+            if (totalDurMs > 0L) {
+                updateNativeSpokenSegment((double) startPosMs / (double) totalDurMs);
+            }
 
             // 若有同步文本且本地尚未缓存，一并落盘方便阅读页展示
             if (!audio.transcript().isBlank() && OnlineBook.loadChapter(book.dir(), book.source.sourceKey(), chapIdx) == null) {
@@ -621,9 +644,15 @@ public final class AudiobookPlayer {
 
             boolean done = pcmPlayer.playBlocking(decoded, startPosMs, TtsPrefs::volume,
                     () -> session != sessionSeq.get() || isSleepExpired(),
-                    posMs -> maybeSaveNativeProgress(bookKey, chapIdx, posMs, totalDurMs));
+                    posMs -> {
+                        if (totalDurMs > 0L) {
+                            updateNativeSpokenSegment((double) posMs / (double) totalDurMs);
+                        }
+                        maybeSaveNativeProgress(bookKey, chapIdx, posMs, totalDurMs);
+                    });
             long finalPos = pcmPlayer.positionMs();
             this.activeNativePcm = null;
+            this.activeNativeTimeline = new double[0];
             if (isSleepExpired()) {
                 if (totalDurMs > 0L && finalPos < totalDurMs - 1_500L) {
                     float f = Math.max(0f, Math.min(1f, (float) ((double) finalPos / (double) totalDurMs)));
@@ -639,8 +668,47 @@ public final class AudiobookPlayer {
             return done && session == sessionSeq.get();
         } catch (Throwable t) {
             this.activeNativePcm = null;
+            this.activeNativeTimeline = new double[0];
             failSession(session, "有声音频播放失败: " + (t.getMessage() == null ? t.toString() : t.getMessage()));
             return false;
+        }
+    }
+
+    private String tryLoadTextForSync(OnlineBook.Opened book, int chapIdx, String cachedTextHint) {
+        if (cachedTextHint != null && !cachedTextHint.isBlank()) {
+            return cachedTextHint;
+        }
+        try {
+            Path dir = book.dir();
+            String sourceKey = book.source != null ? book.source.sourceKey() : "";
+            String cached = OnlineBook.loadChapter(dir, sourceKey, chapIdx);
+            if (cached != null && !cached.isBlank()) {
+                return cached;
+            }
+            if (book.source != null && !book.source.isAudioSource()) {
+                String fetched = OnlineBook.fetchChapter(book.source, book.chapter(chapIdx));
+                if (fetched != null && !fetched.isBlank()) {
+                    OnlineBook.saveChapter(dir, sourceKey, chapIdx, fetched);
+                    OfflineCacheManager.invalidateCount(book.cacheKey());
+                    return fetched;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private void updateNativeSpokenSegment(double fraction) {
+        double[] timeline = activeNativeTimeline;
+        List<TextSegmenter.Segment> segs = currentSegments;
+        if (timeline.length == 0 || segs.isEmpty()) return;
+        int idx = TextSegmenter.locateSegmentAtFraction(timeline, fraction);
+        if (idx < 0 || idx >= segs.size()) return;
+        if (idx != currentSegmentIndex || currentSpokenText.isEmpty()) {
+            TextSegmenter.Segment seg = segs.get(idx);
+            this.currentSegmentIndex = idx;
+            this.currentSpokenText = seg.text();
+            this.currentParagraphIndex = seg.paragraphIndex();
         }
     }
 

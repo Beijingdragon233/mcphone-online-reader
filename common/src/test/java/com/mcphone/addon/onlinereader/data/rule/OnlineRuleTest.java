@@ -2228,6 +2228,20 @@ public class OnlineRuleTest {
             com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.remove("book-fanqie-1");
             check(!com.mcphone.addon.onlinereader.data.audio.AudioProgressStore.get("book-fanqie-1").isPresent(),
                     "删书时同步清除听书进度");
+
+            // 原生有声书正文时间轴映射（加权累计比例 + O(log N) 二分定位）
+            var tlSegs = com.mcphone.addon.onlinereader.data.audio.TextSegmenter.segment(
+                    "第1章 启程",
+                    "短句。\n这是一段很长的描写，讲述了罗德岛穿越荒原走向新黎明的漫长旅程与诸多波折。\n尾声到来。");
+            double[] tl = com.mcphone.addon.onlinereader.data.audio.TextSegmenter.buildTimelineFractions(tlSegs);
+            eq(tl.length, tlSegs.size(), "时间轴数组长度与朗读段数一致");
+            check(tl.length == 4 && Math.abs(tl[tl.length - 1] - 1.0) < 1e-9, "时间轴末项归一化为 1.0");
+            eq(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.locateSegmentAtFraction(tl, 0.0), 0,
+                    "进度 0.0 定位到首段");
+            eq(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.locateSegmentAtFraction(tl, 0.55), 2,
+                    "中段进度精准落在长段上");
+            eq(com.mcphone.addon.onlinereader.data.audio.TextSegmenter.locateSegmentAtFraction(tl, 0.99), 3,
+                    "末尾进度精准落在末段");
         } catch (Exception e) {
             check(false, "audiobookAndTtsTest 不应抛异常: " + e);
         } finally {
