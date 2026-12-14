@@ -91,7 +91,7 @@ public final class SearchHistoryStore {
                     precisionSearch = obj.get("precisionSearch").getAsBoolean();
                 }
                 if (obj.has("history") && obj.get("history").isJsonArray()) {
-                    for (JsonElement el : obj.getAsJsonArray()) {
+                    for (JsonElement el : obj.getAsJsonArray("history")) {
                         if (el.isJsonPrimitive()) {
                             String s = el.getAsString().trim();
                             if (!s.isEmpty() && !cached.contains(s) && cached.size() < MAX_HISTORY) {

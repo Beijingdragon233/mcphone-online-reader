@@ -3,7 +3,7 @@
   "id": "${mod_id}",
   "version": "${mod_version}",
   "name": "${mod_name}",
-  "description": "Standalone online reader addon for MCphone with Legado book sources, multi-source search, RSS, and chapter caching.",
+  "description": "Standalone Modern UI online novel & audiobook reader addon for MCphone with Legado book sources, multi-source search, chapter volumes, RSS, offline caching, TTS/native audiobooks, and ModBookSource/ModTtsEngine SPIs.",
   "authors": ["${mod_authors}"],
   "license": "${mod_license}",
   "icon": "logo.png",
@@ -16,6 +16,7 @@
     "mcphonemodernui": ">=${modernui_version}"
   },
   "suggests": {
+    "mcphonemedia": "*",
     "mcphonebrowser": "*"
   }
 }

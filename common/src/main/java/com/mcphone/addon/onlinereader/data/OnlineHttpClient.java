@@ -495,7 +495,7 @@ public final class OnlineHttpClient {
         return b.build();
     }
 
-    /** 仅保留合法的 http:// 或 https:// Referer，过滤 mod://、fanqie:// 等虚拟协议，避免触发 CDN 403。 */
+    /** 仅保留合法的 http:// 或 https:// Referer，过滤 mod:// 等自定义虚拟协议，避免触发 CDN 403。 */
     public static String normalizeHttpReferer(String referer) {
         if (referer == null) return "";
         String t = referer.trim();

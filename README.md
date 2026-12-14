@@ -5,10 +5,11 @@
 ## 功能特性
 
 - 通过 MCphone 的 `IPhoneApp` 与 `ModernPhonePage` 注册独立现代化 App，自动跟随全局莫奈动态配色 / Win7 Aero 毛玻璃主题，并支持现代化统一图标样式（`ModernUiIcon`）
-- 底部多 Tab 导航（书架 / 搜索 / 书源 / 订阅）+ 悬浮操作按钮（FAB）+ 阅读页路由转场
+- 底部多 Tab 导航（书架 / 搜索 / 发现 / 书源 / 订阅）+ 悬浮操作按钮（FAB）+ 阅读页路由转场
 - 完整支持 Minecraft 26.x SDL3 输入法与剪贴板快捷键（`AeroTextField`）
-- 导入兼容 Legado 规则格式的 JSON 书源与 RSS 订阅源，支持 URL 导入、开关切换、一键扫描导入与弹窗确认删除
-- 多书源增量搜索、书源聚合与换源、详情目录抓取、章节本地缓存、虚拟化目录底部抽屉（`AeroBottomSheet`）与阅读进度持久化
+- 导入兼容 Legado 规则格式的 JSON 书源与 RSS 订阅源，支持 URL 导入、批量启停/删除、内置登录表单与一键扫描导入
+- 多书源增量聚合搜索、换源、书籍简介、分卷折叠目录与超长卷名跑马灯、章节离线批量缓存、复用主模组翻页按键与阅读进度持久化
+- 全局后台听书引擎：支持系统朗读、HTTP TTS（OpenAI 兼容 / 自定义模板）、原生有声书与第三方模组 TTS，支持跨重启断点续听、当前朗读段落高亮与跨页自动翻页
 - 书源、缓存与进度均保存在 `config/mcphone-online-reader/`
 
 ## 支持平台
@@ -23,7 +24,8 @@
 
 - [MCphone](https://github.com/Beijingdragon233/mcphone_fabric) `>= 1.12.0`
 - [MCphone 现代化UI (`mcphone-modern-ui`)](https://github.com/Beijingdragon233/mcphone-modern-ui) `>= 0.2.0`
-- 可选：[MCphone 浏览器 (`mcphone-browser`)](https://github.com/Beijingdragon233/mcphone-browser)（用于 RSS / 内嵌网页打开）
+- 可选：[MCphone 媒体库 (`mcphone-media`)](https://github.com/Beijingdragon233/mcphone-media)（用于全格式有声音频与 WebP/HEIC/AVIF 封面解码，配合 [lib325](https://github.com/Beijingdragon233/lib325) 支持原生系统解码）
+- 可选：[MCphone 浏览器 (`mcphone-browser`)](https://github.com/Beijingdragon233/mcphone-browser)（用于 RSS / 书源网页登录内嵌打开）
 
 ## 书源与缓存目录
 
