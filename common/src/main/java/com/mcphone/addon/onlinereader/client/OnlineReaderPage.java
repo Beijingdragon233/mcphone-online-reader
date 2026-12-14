@@ -724,7 +724,7 @@ public final class OnlineReaderPage extends ModernPhonePage {
             @Override public void toggleBookmark(String excerpt) {
                 toggleCurrentBookmark(excerpt);
             }
-        }, this::chapterName);
+        }, this::chapterHeaderName);
         if (book != null) {
             textView.setBookContext(bookKey, book.title, chapter, book.chapterCount());
         }
@@ -1005,6 +1005,14 @@ public final class OnlineReaderPage extends ModernPhonePage {
         return (title == null || title.isBlank())
                 ? tr("mcphoneonlinereader.page.chapter", "第 %s 章", index + 1)
                 : title;
+    }
+
+    private String chapterHeaderName(int index) {
+        String name = chapterName(index);
+        if (book == null || index < 0 || index >= book.chapterCount()) return name;
+        String vol = book.chapter(index).volume();
+        if (vol == null || vol.isBlank()) return name;
+        return name + " · " + vol;
     }
 
     // ============================================================

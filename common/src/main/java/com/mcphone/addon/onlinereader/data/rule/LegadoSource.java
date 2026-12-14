@@ -53,6 +53,7 @@ public final class LegadoSource {
     private final boolean enabledExplore;
     private final String exploreUrl;
     private final String exploreBookUrl;
+    private final String tocIsVolume;
     private final boolean modSource;
     private final String customSourceKey;
     private final String description;
@@ -69,10 +70,11 @@ public final class LegadoSource {
                          String searchUrl, String searchBookUrl, String bookInfoInit,
                          String concurrentRate, String loginUrl, String loginUi, String loginCheckJs,
                          boolean enabledExplore, String exploreUrl, String exploreBookUrl,
+                         String tocIsVolume,
                          RuleSet search, RuleSet explore, RuleSet bookInfo, RuleSet toc, RuleSet content, String raw) {
         this(name, url, type, enabled, group, header, jsLib, searchUrl, searchBookUrl, bookInfoInit,
                 concurrentRate, loginUrl, loginUi, loginCheckJs, enabledExplore, exploreUrl, exploreBookUrl,
-                false, "", "", false, search, explore, bookInfo, toc, content, raw);
+                tocIsVolume, false, "", "", false, search, explore, bookInfo, toc, content, raw);
     }
 
     private LegadoSource(String name, String url, int type, boolean enabled,
@@ -80,6 +82,7 @@ public final class LegadoSource {
                          String searchUrl, String searchBookUrl, String bookInfoInit,
                          String concurrentRate, String loginUrl, String loginUi, String loginCheckJs,
                          boolean enabledExplore, String exploreUrl, String exploreBookUrl,
+                         String tocIsVolume,
                          boolean modSource, String customSourceKey, String description, boolean modLoginSupport,
                          RuleSet search, RuleSet explore, RuleSet bookInfo, RuleSet toc, RuleSet content, String raw) {
         this.name = name; this.url = url; this.type = type; this.enabled = enabled;
@@ -96,6 +99,7 @@ public final class LegadoSource {
         this.enabledExplore = enabledExplore;
         this.exploreUrl = exploreUrl == null ? "" : exploreUrl.trim();
         this.exploreBookUrl = exploreBookUrl == null ? "" : exploreBookUrl.trim();
+        this.tocIsVolume = tocIsVolume == null ? "" : tocIsVolume.trim();
         this.modSource = modSource;
         this.customSourceKey = customSourceKey == null ? "" : customSourceKey.trim();
         this.description = description == null ? "" : description.trim();
@@ -121,6 +125,7 @@ public final class LegadoSource {
     public boolean enabledExplore() { return enabledExplore; }
     public String exploreUrl() { return exploreUrl; }
     public String exploreBookUrl() { return exploreBookUrl; }
+    public String tocIsVolume() { return tocIsVolume; }
     public boolean isModSource() { return modSource; }
     public boolean isAudioSource() { return type == 1; }
     public String description() { return description; }
@@ -245,6 +250,7 @@ public final class LegadoSource {
         String exploreUrl = strOrJson(o, "exploreUrl");
         String exploreBookUrl = str(re, "bookUrl");
         String bookInfoInit = str(bi, "init");
+        String tocIsVolume = str(tc, "isVolume");
         boolean hasSearch = !searchUrl.isEmpty() || !search.bookList().isEmpty()
                 || !search.name().isEmpty() || !exploreUrl.isEmpty();
         if (!hasSearch) return new Parse(null, Reject.NO_SEARCH_RULE);
@@ -264,7 +270,7 @@ public final class LegadoSource {
         return new Parse(new LegadoSource(name, url, type, enabled,
                 group, header, jsLib, searchUrl, searchBookUrl, bookInfoInit,
                 concurrentRate, loginUrl, loginUi, loginCheckJs,
-                enabledExplore, exploreUrl, exploreBookUrl,
+                enabledExplore, exploreUrl, exploreBookUrl, tocIsVolume,
                 search, explore, bookInfo, toc, content, raw), Reject.NONE);
     }
 
@@ -329,7 +335,7 @@ public final class LegadoSource {
     public static LegadoSource placeholder(String cacheKey) {
         RuleSet empty = new RuleSet("", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
         return new LegadoSource("（原书源已删除）", "https://removed.invalid/" + cacheKey,
-                0, false, "", "", "", "", "", "", "", "", "", "", false, "", "", empty, empty, empty, empty, empty, "{}");
+                0, false, "", "", "", "", "", "", "", "", "", "", false, "", "", "", empty, empty, empty, empty, empty, "{}");
     }
 
     /** 为第三方模组注册的 {@code ModBookSource} 构建内部只读适配器。 */
@@ -350,7 +356,7 @@ public final class LegadoSource {
         return new LegadoSource(name, url, audioSource ? 1 : 0, true,
                 group, "", "", "", "", "", "",
                 loginUrl, loginUi, "",
-                supportsExplore, "", "",
+                supportsExplore, "", "", "",
                 true, sourceKey, description, supportsLogin,
                 empty, empty, empty, empty, empty, "{}");
     }

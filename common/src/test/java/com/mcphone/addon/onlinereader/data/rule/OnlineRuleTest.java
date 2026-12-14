@@ -2140,6 +2140,71 @@ public class OnlineRuleTest {
                     "Legado bookSourceType == 1 识别为有声书源并支持发现页");
             eq(com.mcphone.addon.onlinereader.data.audio.AudiobookPlayer.formatDuration(125_000L), "02:05",
                     "AudiobookPlayer.formatDuration 格式化 mm:ss 正确");
+
+            // 分卷：ModBookSource.ChapterEntry 透传 + toc.txt 持久化 + Legado ruleToc.isVolume
+            com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.register(new com.mcphone.addon.onlinereader.api.ModBookSource() {
+                @Override public String id() { return "demo:volumes"; }
+                @Override public String name() { return "示例分卷书源"; }
+                @Override public List<BookEntry> search(String keyword, int pageIndex) { return List.of(); }
+                @Override public BookDetail fetchDetail(String bookUrl) {
+                    return new BookDetail(bookUrl, "明日方舟分卷测试", "测试作者", "", "",
+                            List.of(
+                                    new ChapterEntry("第1章 序章", "vol://1/1", "第一卷：《黑暗时代》"),
+                                    new ChapterEntry("第2章 觉醒", "vol://1/2", "第一卷：《黑暗时代》"),
+                                    new ChapterEntry("第1章 马不停蹄", "vol://2/1", "第二卷：\t含制表符%卷")
+                            ));
+                }
+                @Override public String fetchChapter(String chapterUrl) { return "正文内容"; }
+            });
+            LegadoSource volAdapter = com.mcphone.addon.onlinereader.api.ModBookSourceRegistry.adapterByKey("mod://demo:volumes");
+            check(volAdapter != null, "分卷模组书源已注册");
+            if (volAdapter != null) {
+                OnlineBook.Opened openedVol = OnlineBook.openDetail(volAdapter, "vol://book/1", "");
+                eq(openedVol.chapterCount(), 3, "分卷书源目录章节总数不变");
+                eq(openedVol.chapter(0).volume(), "第一卷：《黑暗时代》", "第 1 章保留第一卷卷名");
+                eq(openedVol.chapter(2).volume(), "第二卷：\t含制表符%卷", "第 3 章保留第二卷卷名（含特殊字符）");
+                Path volDir = tmp.resolve("vol_toc_test");
+                java.nio.file.Files.createDirectories(volDir);
+                OnlineBook.saveToc(volDir, openedVol.chapters);
+                List<OnlineBook.Chapter> reloaded = OnlineBook.loadToc(volDir);
+                eq(reloaded.size(), 3, "toc.txt 分卷持久化后章节数一致");
+                eq(reloaded.get(0).volume(), "第一卷：《黑暗时代》", "toc.txt 正确还原第一卷卷名");
+                eq(reloaded.get(2).volume(), "第二卷：\t含制表符%卷", "toc.txt 正确还原含制表符与百分号的卷名");
+            }
+
+            // Legado ruleToc.isVolume 解析（含 volume: true/false）
+            String legadoVolSourceJson = """
+                    {
+                      "bookSourceName": "分卷测试源",
+                      "bookSourceUrl": "https://vol.test",
+                      "searchUrl": "https://vol.test/s?k={{key}}",
+                      "ruleToc": {
+                        "chapterList": "$.list[*]",
+                        "chapterName": "text",
+                        "chapterUrl": "href",
+                        "isVolume": "volume"
+                      }
+                    }
+                    """;
+            LegadoSource legadoVolSrc = LegadoSource.parse(legadoVolSourceJson).source();
+            check(legadoVolSrc != null && "volume".equals(legadoVolSrc.tocIsVolume()),
+                    "Legado ruleToc.isVolume 字段解析正确");
+            if (legadoVolSrc != null) {
+                RuleEngine.Page volPage = RuleEngine.Page.ofJson("""
+                        {"list":[
+                          {"text":"第一卷 黎明","href":"","volume":true},
+                          {"text":"第1章 初遇","href":"https://vol.test/c1","volume":false},
+                          {"text":"第2章 启程","href":"https://vol.test/c2","volume":false},
+                          {"text":"第二卷 远征","href":"https://vol.test/v2","volume":true},
+                          {"text":"第1章 新篇","href":"https://vol.test/c3","volume":false}
+                        ]}
+                        """, "https://vol.test/toc");
+                List<OnlineBook.Chapter> parsedVols = OnlineBook.parseChapters(legadoVolSrc, volPage, "https://vol.test/toc", null);
+                eq(parsedVols.size(), 3, "isVolume 卷标题行不计入正文，仅保留 3 个正文切章");
+                eq(parsedVols.get(0).volume(), "第一卷 黎明", "正文第 1 章归属第一卷且不被 false 污染");
+                eq(parsedVols.get(1).volume(), "第一卷 黎明", "正文第 2 章延续第一卷");
+                eq(parsedVols.get(2).volume(), "第二卷 远征", "正文第 3 章切换至第二卷");
+            }
         } catch (Exception e) {
             check(false, "audiobookAndTtsTest 不应抛异常: " + e);
         } finally {

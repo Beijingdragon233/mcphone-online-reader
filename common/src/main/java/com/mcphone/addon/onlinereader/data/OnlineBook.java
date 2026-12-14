@@ -55,8 +55,22 @@ public final class OnlineBook {
     private static final Pattern CHAPTER_STRIP_NOISE = Pattern.compile(
             "[\\s\\p{P}\\p{S}\\u200B\\u200C\\u200D\\uFEFF]+");
 
-    /** 一本书的目录条目 */
-    public record Chapter(String title, String url) {}
+    /** 一本书的目录条目（可选携带所属分卷名 {@code volume}，空串表示未分卷） */
+    public record Chapter(String title, String url, String volume) {
+        public Chapter(String title, String url) {
+            this(title, url, "");
+        }
+
+        public Chapter {
+            title = title == null ? "" : title.trim();
+            url = url == null ? "" : url.trim();
+            volume = volume == null ? "" : volume.trim();
+        }
+
+        public boolean hasVolume() {
+            return !volume.isEmpty();
+        }
+    }
 
     /** 单章原生音频资源（来自有声书源或模组书源的原生听书流）。 */
     public record ChapterAudio(
@@ -292,7 +306,7 @@ public final class OnlineBook {
         for (ModBookSource.ChapterEntry ce : detail.chapters()) {
             if (ce == null || ce.chapterUrl().isBlank()) continue;
             String cname = ce.title().isBlank() ? ("第 " + (chapters.size() + 1) + " 章") : ce.title();
-            chapters.add(new Chapter(cname, ce.chapterUrl()));
+            chapters.add(new Chapter(cname, ce.chapterUrl(), ce.volume()));
             if (chapters.size() >= 10_000) break;
         }
 
@@ -417,6 +431,8 @@ public final class OnlineBook {
         String listRule = r.chapterList();
         if (listRule.isBlank()) listRule = "class.listmain.0@tag.a||tag.dd.0@tag.a||id.con.0@tag.a";
         List<Object> items = RuleEngine.evalList(tocPage, listRule, tocJsCtx);
+        String isVolRule = src.tocIsVolume();
+        String currentVolume = "";
 
         for (Object item : items) {
             RuleEngine.Page scope;
@@ -446,6 +462,16 @@ public final class OnlineBook {
             String name = evalTocField(scope, itemJson, r.chapterName(), tocJsCtx, "chapterName", "name", "title", "text");
             if (name.isBlank() && itemEl != null) name = itemEl.text();
 
+            if (!isVolRule.isBlank()) {
+                String volFlag = evalTocField(scope, itemJson, isVolRule, tocJsCtx);
+                if (isTruthyVolumeFlag(volFlag)) {
+                    if (name != null && !name.isBlank()) {
+                        currentVolume = name.strip();
+                    }
+                    continue;
+                }
+            }
+
             String link = evalTocField(scope, itemJson, r.chapterUrl(), tocJsCtx, "chapterUrl", "url", "href", "link");
             if (link.isBlank() && itemEl != null) link = itemEl.attr("href");
             if (link == null || link.isBlank()) continue;
@@ -453,10 +479,21 @@ public final class OnlineBook {
             String abs = OnlineSearch.normalizeSingleBookUrl(tocBaseUrl, link);
             if (!abs.startsWith("http")) continue;
             if (name == null || name.isBlank()) name = "第 " + (chapters.size() + 1) + " 章";
-            chapters.add(new Chapter(name.strip(), abs));
+            String chapterVol = itemJson != null
+                    ? firstJsonString(itemJson, "volume_name", "volumeName")
+                    : "";
+            if (chapterVol.isBlank()) chapterVol = currentVolume;
+            chapters.add(new Chapter(name.strip(), abs, chapterVol));
             if (chapters.size() >= 5000) break;
         }
         return chapters;
+    }
+
+    private static boolean isTruthyVolumeFlag(String val) {
+        if (val == null) return false;
+        String s = val.trim().toLowerCase(Locale.ROOT);
+        return !s.isEmpty() && !"false".equals(s) && !"0".equals(s)
+                && !"null".equals(s) && !"undefined".equals(s) && !"no".equals(s);
     }
 
     private static String evalTocField(RuleEngine.Page scope, JsonObject itemJson, String rule,
@@ -1028,7 +1065,18 @@ public final class OnlineBook {
             List<String> lines = Files.readAllLines(f, StandardCharsets.UTF_8);
             List<Chapter> out = new ArrayList<>(lines.size() / 2);
             for (int i = 0; i + 1 < lines.size(); i += 2) {
-                out.add(new Chapter(decodeLine(lines.get(i)), decodeLine(lines.get(i + 1))));
+                String titleLine = lines.get(i);
+                int tab = titleLine.indexOf('\t');
+                String title;
+                String volume;
+                if (tab >= 0) {
+                    title = decodeLine(titleLine.substring(0, tab));
+                    volume = decodeLine(titleLine.substring(tab + 1));
+                } else {
+                    title = decodeLine(titleLine);
+                    volume = "";
+                }
+                out.add(new Chapter(title, decodeLine(lines.get(i + 1)), volume));
             }
             return out;
         } catch (IOException e) {
@@ -1042,6 +1090,10 @@ public final class OnlineBook {
             AtomicWrite.replace(dir.resolve("toc.txt"), w -> {
                 for (Chapter c : chapters) {
                     w.write(encodeLine(c.title()));
+                    if (c.hasVolume()) {
+                        w.write('\t');
+                        w.write(encodeLine(c.volume()));
+                    }
                     w.write('\n');
                     w.write(encodeLine(c.url()));
                     w.write('\n');

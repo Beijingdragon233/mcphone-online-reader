@@ -345,7 +345,9 @@ final class ReaderSheets {
             this.totalChapters = chapters == null ? 0 : chapters.size();
             this.tocList = new TocListWidget(chapters, currentChapter, onSelect);
             this.bookmarkList = new BookmarkListWidget(bookKey, onSelectBookmark, null);
-            this.searchBox = new AeroTextField(tr("mcphoneonlinereader.toc.search_hint", "搜索章节名或序号…"))
+            this.searchBox = new AeroTextField(tocList.hasVolumes()
+                    ? tr("mcphoneonlinereader.toc.search_hint_vol", "搜索章节、卷名或序号…")
+                    : tr("mcphoneonlinereader.toc.search_hint", "搜索章节名或序号…"))
                     .maxLength(36)
                     .clearable(true)
                     .onChanged(tocList::setFilter);
@@ -369,6 +371,13 @@ final class ReaderSheets {
                     () -> tocList.scrollToOriginalChapter(currentChapter, false)).style(Widgets.Btn.Style.FILLED));
             jumpRow.add(new Widgets.Btn(() -> tr("mcphoneonlinereader.page.toc_last_short", "末章"),
                     () -> tocList.scrollToRow(Math.max(0, tocList.filteredCount() - 1), false)).style(Widgets.Btn.Style.TONAL));
+            if (tocList.hasVolumes()) {
+                jumpRow.add(new Widgets.Btn(
+                        () -> tocList.allCollapsed()
+                                ? tr("mcphoneonlinereader.toc.expand_volumes", "展卷")
+                                : tr("mcphoneonlinereader.toc.collapse_volumes", "折卷"),
+                        tocList::toggleCollapseAll).style(Widgets.Btn.Style.TONAL));
+            }
         }
 
         @Override
@@ -476,7 +485,7 @@ final class ReaderSheets {
         private final Widgets.TextTabs modeTabs;
         private final AeroTextField searchBox;
         private final Widgets.IconBtn closeBtn;
-        private final Widgets.TextTabs quickJumps;
+        private Widgets.TextTabs quickJumps;
         final TocListWidget tocList;
         final BookmarkListWidget bookmarkList;
         private int currentChapter;
@@ -505,15 +514,25 @@ final class ReaderSheets {
                     })
                     .maxGap(6);
             this.closeBtn = new Widgets.IconBtn(Glyph.CLOSE, onClose);
-            this.quickJumps = new Widgets.TextTabs(() -> 1, i -> {
+            this.quickJumps = buildQuickJumps();
+        }
+
+        private Widgets.TextTabs buildQuickJumps() {
+            Widgets.TextTabs tabs = new Widgets.TextTabs(() -> 1, i -> {
                 if (i == 0) tocList.scrollToRow(0, false);
                 else if (i == 1) tocList.scrollToOriginalChapter(currentChapter, false);
-                else tocList.scrollToRow(Math.max(0, tocList.filteredCount() - 1), false);
+                else if (i == 2) tocList.scrollToRow(Math.max(0, tocList.filteredCount() - 1), false);
+                else if (tocList.hasVolumes()) tocList.toggleCollapseAll();
             })
                     .add(() -> tr("mcphoneonlinereader.page.toc_first_short", "首章"))
                     .add(() -> tr("mcphoneonlinereader.page.toc_current_short", "当前"))
-                    .add(() -> tr("mcphoneonlinereader.page.toc_last_short", "末章"))
-                    .maxGap(8);
+                    .add(() -> tr("mcphoneonlinereader.page.toc_last_short", "末章"));
+            if (tocList.hasVolumes()) {
+                tabs.add(() -> tocList.allCollapsed()
+                        ? tr("mcphoneonlinereader.toc.expand_volumes", "展卷")
+                        : tr("mcphoneonlinereader.toc.collapse_volumes", "折卷"));
+            }
+            return tabs.maxGap(tocList.hasVolumes() ? 6 : 8);
         }
 
         void setCurrentChapter(int chapter) {
@@ -529,6 +548,10 @@ final class ReaderSheets {
             this.currentChapter = chapter;
             searchBox.setText("");
             tocList.setChapters(chapters, chapter);
+            this.quickJumps = buildQuickJumps();
+            if (width > 8 && height > 8) {
+                layout(x, y, width, height);
+            }
             bookmarkList.setBookKey(bookKey);
         }
 

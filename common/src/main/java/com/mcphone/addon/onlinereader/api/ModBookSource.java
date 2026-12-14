@@ -211,11 +211,16 @@ public interface ModBookSource {
         }
     }
 
-    /** 书籍目录中的单个章节。 */
-    record ChapterEntry(String title, String chapterUrl) {
+    /** 书籍目录中的单个章节（可选携带所属分卷名 {@code volume}，空串表示未分卷）。 */
+    record ChapterEntry(String title, String chapterUrl, String volume) {
+        public ChapterEntry(String title, String chapterUrl) {
+            this(title, chapterUrl, "");
+        }
+
         public ChapterEntry {
             title = title == null ? "" : title.trim();
             chapterUrl = chapterUrl == null ? "" : chapterUrl.trim();
+            volume = volume == null ? "" : volume.trim();
         }
     }
 
