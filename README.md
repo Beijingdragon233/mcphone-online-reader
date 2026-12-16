@@ -35,10 +35,11 @@
 
 ## 运行时依赖
 
-- [MCphone](https://github.com/Beijingdragon233/mcphone_fabric) `>= 1.12.0`
-- [MCphone 现代化UI (`mcphone-modern-ui`)](https://github.com/Beijingdragon233/mcphone-modern-ui) `>= 0.3.0`
-- 可选：[MCphone 媒体库 (`mcphone-media`)](https://github.com/Beijingdragon233/mcphone-media)（用于全格式有声音频与 WebP/HEIC/AVIF 封面解码，配合 [lib325](https://github.com/Beijingdragon233/lib325) 支持原生系统解码）
-- 可选：[MCphone 浏览器 (`mcphone-browser`)](https://github.com/Beijingdragon233/mcphone-browser)（用于 RSS / 书源网页登录内嵌打开）
+- [MCphone](https://github.com/Beijingdragon233/mcphone_fabric) `>= 1.12.0`（26.2~26.4 / 26.1.2-fabric 可用 [MCphone - More Versions](https://www.curseforge.com/minecraft/mc-mods/mcphone-more-versions)）
+- [MCphone 现代化UI (`mcphone-modern-ui`)](https://github.com/Beijingdragon233/mcphone-modern-ui) `>= 0.3.0`（[CurseForge](https://www.curseforge.com/minecraft/mc-mods/mcphone-modernui)）
+- 可选：[MCphone 媒体库 (`mcphone-media`)](https://github.com/Beijingdragon233/mcphone-media) `>= 0.2.1`（[CurseForge](https://www.curseforge.com/minecraft/mc-mods/mcphone-media)，用于 Ogg Opus 等全格式有声音频与封面解码；NeoForge 请用 `>= 0.2.1`，配合 [lib325](https://github.com/Beijingdragon233/lib325) 支持 WebP/HEIC/AVIF 原生解码）
+- 可选：[MCphone 浏览器 (`mcphone-browser`)](https://github.com/Beijingdragon233/mcphone-browser)（[CurseForge](https://www.curseforge.com/minecraft/mc-mods/mcphone-browser)，用于 RSS / 书源网页登录内嵌打开）
+- 可选扩展书源示例：[MCphone 番茄书源 (`mcphone-reader-fanqie`)](https://github.com/Beijingdragon233/mcphone-reader-fanqie)
 
 ## 书源与缓存目录
 
@@ -49,7 +50,7 @@
 
 ## 第三方模组书源扩展 API（`ModBookSource`）
 
-附属或第三方 Minecraft 模组（Fabric / NeoForge 通用）可以直接通过 Java 接口向在线阅读器注册自定义书源，无需编写 Legado JSON/JS 规则，即可自动接入**聚合搜索、发现书城、书架缓存、离线批量下载、检查更新、换源、书签与登录表单**。
+附属或第三方 Minecraft 模组（Fabric / NeoForge / Forge 通用）可以直接通过 Java 接口向在线阅读器注册自定义书源，无需编写 Legado JSON/JS 规则，即可自动接入**聚合搜索、发现书城、书架缓存、离线批量下载、检查更新、换源、书签与登录表单**。
 
 ### 方式一：代码显式注册
 
@@ -117,7 +118,7 @@ cd platforms/26.4-fabric
 .\gradlew.bat check build
 ```
 
-产物输出在 `platforms/<target>/build/libs/`，`build-all.ps1` 同时复制到 `dist/` 并生成校验清单。编译用前置 JAR 不会打包进本模组，游戏内需同时安装对应版本的 MCphone 与 MCphone 现代化UI。各目标的 `check` 都会运行 `onlineRuleSelfTest`（当前 481 条断言），无需启动游戏；真实客户端冒烟测试仍请按移植文档第 6 节清单逐版本验证。
+产物输出在 `platforms/<target>/build/libs/`，`build-all.ps1` 同时复制到 `dist/` 并生成校验清单。编译用前置 JAR 不会打包进本模组，游戏内需同时安装对应版本的 MCphone 与 MCphone 现代化UI。各目标的 `check` 都会运行 `onlineRuleSelfTest`（当前 481 条断言），无需启动游戏；`1.20.1-forge`、`1.21.1-fabric`、`26.3-neoforge`、`26.4-fabric` 客户端启动与 `26.3-neoforge` 专用服务端防崩加载均已实测通过，交互类界面验收清单见移植文档第 6 节。
 
 单独运行 Legado 规则解析器自测（无需启动游戏）：
 
