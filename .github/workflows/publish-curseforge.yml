@@ -1,0 +1,162 @@
+name: Publish to CurseForge
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing GitHub Release tag to publish (e.g. v1.0.1)'
+        required: true
+        type: string
+        default: v1.0.1
+      release_type:
+        description: 'Release channel on CurseForge'
+        required: true
+        type: choice
+        default: release
+        options:
+          - release
+          - beta
+          - alpha
+
+jobs:
+  prepare:
+    name: Prepare release matrix
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Verify GitHub Release & build matrix
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          gh release view "$TAG" --json tagName,assets > release.json
+
+          python3 - "$VERSION" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, sys
+
+          version = sys.argv[1]
+          manifest = json.load(open('targets.json', encoding='utf-8'))
+          mod_id = manifest['mod_id']
+          targets = manifest.get('targets', [])
+          release = json.load(open('release.json', encoding='utf-8'))
+          asset_names = {a['name'] for a in release.get('assets', [])}
+
+          unofficial_targets = {
+              '26.1.2-fabric',
+              '26.2-fabric', '26.2-neoforge',
+              '26.3-fabric', '26.3-neoforge',
+              '26.4-fabric', '26.4-neoforge',
+          }
+          matrix = []
+          missing = []
+          for t in targets:
+              tid = t['id']
+              jar = f"{mod_id}-{tid}-{version}.jar"
+              if jar not in asset_names:
+                  missing.append(jar)
+              is_unofficial = tid in unofficial_targets
+              cf_deps = [
+                  'mcphone-more-versions(required)' if is_unofficial else 'mcphone(required)',
+                  'mcphone-modernui(required)',
+              ]
+              if t['loader'] == 'fabric':
+                  cf_deps.append('fabric-api(required)')
+              cf_deps.extend([
+                  'mcphone-media(optional)',
+                  'mcphone-browser(optional)',
+              ])
+              matrix.append({
+                  'id': tid,
+                  'minecraft': t['minecraft'],
+                  'loader': t['loader'],
+                  'java': int(t['java']),
+                  'jar': jar,
+                  'cf_deps': '\n'.join(cf_deps),
+              })
+
+          if missing:
+              sys.exit(f"Release {release.get('tagName')} is missing expected JARs: {', '.join(missing)}")
+
+          print(f"version={version}")
+          print(f"tag=v{version}")
+          print('matrix=' + json.dumps(matrix))
+          PY
+
+  publish:
+    name: Publish ${{ matrix.t.id }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        t: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check credentials
+        env:
+          CURSEFORGE_ID: ${{ vars.CURSEFORGE_ID }}
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CURSEFORGE_ID" ] || [ -z "$CURSEFORGE_TOKEN" ]; then
+            echo "::error::CURSEFORGE_ID (variable) or CURSEFORGE_TOKEN (secret) is missing."
+            exit 1
+          fi
+
+      - name: Download target JAR from GitHub Release
+        id: payload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          NEW: ${{ needs.prepare.outputs.version }}
+          JAR_NAME: ${{ matrix.t.jar }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "$TAG" --pattern "$JAR_NAME" --dir dist
+          JAR="dist/${JAR_NAME}"
+          [ -f "$JAR" ] || { echo "::error::Failed to download ${JAR_NAME}"; exit 1; }
+          ls -lh "$JAR"
+          echo "jar=${JAR}" >> "$GITHUB_OUTPUT"
+
+          BASE="${NEW%%-*}"
+          FILE="docs/release-notes/v${BASE}.md"
+          if [ ! -f "$FILE" ]; then
+            FILE="changelog.md"
+            gh release view "$TAG" --json body --jq '.body' > "$FILE" || true
+            if [ ! -s "$FILE" ]; then
+              echo "Full release notes: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" > "$FILE"
+            fi
+          fi
+          echo "changelog=${FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to CurseForge
+        uses: Kira-NT/mc-publish@v3.3.1
+        with:
+          curseforge-id: ${{ vars.CURSEFORGE_ID }}
+          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+          files: ${{ steps.payload.outputs.jar }}
+          name: MCphone Online Reader ${{ needs.prepare.outputs.tag }} (${{ matrix.t.id }})
+          version: ${{ needs.prepare.outputs.version }}+${{ matrix.t.id }}
+          version-type: ${{ inputs.release_type }}
+          changelog-file: ${{ steps.payload.outputs.changelog }}
+          loaders: ${{ matrix.t.loader }}
+          game-versions: ${{ matrix.t.minecraft }}
+          environment: client
+          java: ${{ matrix.t.java }}
+          dependencies: ${{ matrix.t.cf_deps }}
