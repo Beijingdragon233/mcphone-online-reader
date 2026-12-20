@@ -44,6 +44,10 @@ download_asset() {
 }
 
 ESCAPED_TARGET="${TARGET//./\\.}"
+MC_VER=$(jq -r --arg t "$TARGET" '.targets[] | select(.id == $t) | .minecraft' "${REPO_ROOT}/targets.json")
+LOADER=$(jq -r --arg t "$TARGET" '.targets[] | select(.id == $t) | .loader' "${REPO_ROOT}/targets.json")
+MODERNUI_KEY="${MC_VER}-${LOADER}"
+ESCAPED_MODERNUI_KEY="${MODERNUI_KEY//./\\.}"
 
 # 1. MCphone host jar
 existing_mcphone=$(find "$LIBS_DIR" -maxdepth 1 -type f -name 'mcphone-*.jar' ! -name 'mcphone-modern-ui-*.jar' | head -n 1 || true)
@@ -58,5 +62,5 @@ existing_modernui=$(find "$LIBS_DIR" -maxdepth 1 -type f -name 'mcphone-modern-u
 if [ -n "$existing_modernui" ]; then
   echo "Reusing cached Modern UI jar: $existing_modernui"
 else
-  download_asset "Beijingdragon233/mcphone-modern-ui" "^mcphone-modern-ui-${ESCAPED_TARGET}-.*\\.jar$" "MCphone Modern UI"
+  download_asset "Beijingdragon233/mcphone-modern-ui" "^mcphone-modern-ui-${ESCAPED_MODERNUI_KEY}-.*\\.jar$" "MCphone Modern UI"
 fi
