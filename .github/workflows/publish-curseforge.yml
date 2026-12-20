@@ -4,10 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing GitHub Release tag to publish (e.g. v1.0.1)'
+        description: 'Existing GitHub Release tag to publish (e.g. v1.0.2)'
         required: true
         type: string
-        default: v1.0.1
+        default: v1.0.2
+      targets:
+        description: 'Optional comma-separated target IDs to publish (empty = all targets)'
+        required: false
+        type: string
+        default: ''
       release_type:
         description: 'Release channel on CurseForge'
         required: true
@@ -38,18 +43,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
+          INPUT_TARGETS: ${{ inputs.targets }}
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
           gh release view "$TAG" --json tagName,assets > release.json
 
-          python3 - "$VERSION" <<'PY' >> "$GITHUB_OUTPUT"
+          python3 - "$VERSION" "$INPUT_TARGETS" <<'PY' >> "$GITHUB_OUTPUT"
           import json, sys
 
           version = sys.argv[1]
+          raw_targets = sys.argv[2].strip()
+          selected = {x.strip() for x in raw_targets.split(',') if x.strip()} if raw_targets else None
           manifest = json.load(open('targets.json', encoding='utf-8'))
           mod_id = manifest['mod_id']
-          targets = manifest.get('targets', [])
+          targets = [t for t in manifest.get('targets', []) if selected is None or t['id'] in selected]
+          if not targets:
+              sys.exit(f"No matching targets for filter: {raw_targets}")
           release = json.load(open('release.json', encoding='utf-8'))
           asset_names = {a['name'] for a in release.get('assets', [])}
 
