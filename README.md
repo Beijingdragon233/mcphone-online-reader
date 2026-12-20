@@ -28,14 +28,14 @@
 | `26.2` | NeoForge | `platforms/26.2-neoforge` | 25 |
 | `26.3` | Fabric | `platforms/26.3-fabric` | 25 |
 | `26.3` | NeoForge | `platforms/26.3-neoforge` | 25 |
-| `26.4` | Fabric | `platforms/26.4-fabric` | 25 |
-| `26.4` | NeoForge | `platforms/26.4-neoforge` | 25 |
+| `26.4.1` | Fabric | `platforms/26.4-fabric` | 25 |
+| `26.4.1` | NeoForge | `platforms/26.4-neoforge` | 25 |
 
 全部目标共用同一份 `common/` 业务代码，仅 `compat/mcXXXX/` 保存按 MC 大版本划分的极薄适配层。构建状态与移植注意事项见 [`docs/MULTI_VERSION_PORTING.md`](docs/MULTI_VERSION_PORTING.md)。
 
 ## 运行时依赖
 
-- [MCphone](https://github.com/Beijingdragon233/mcphone_fabric) `>= 1.12.0`（26.2~26.4 / 26.1.2-fabric 可用 [MCphone - More Versions](https://www.curseforge.com/minecraft/mc-mods/mcphone-more-versions)）
+- [MCphone](https://github.com/Beijingdragon233/mcphone_fabric) `>= 1.12.0`（26.2~26.4.1 / 26.1.2-fabric 可用 [MCphone - More Versions](https://www.curseforge.com/minecraft/mc-mods/mcphone-more-versions)）
 - [MCphone 现代化UI (`mcphone-modern-ui`)](https://github.com/Beijingdragon233/mcphone-modern-ui) `>= 0.3.0`（[CurseForge](https://www.curseforge.com/minecraft/mc-mods/mcphone-modernui)）
 - 可选：[MCphone 媒体库 (`mcphone-media`)](https://github.com/Beijingdragon233/mcphone-media) `>= 0.2.1`（[CurseForge](https://www.curseforge.com/minecraft/mc-mods/mcphone-media)，用于 Ogg Opus 等全格式有声音频与封面解码；NeoForge 请用 `>= 0.2.1`，配合 [lib325](https://github.com/Beijingdragon233/lib325) 支持 WebP/HEIC/AVIF 原生解码）
 - 可选：[MCphone 浏览器 (`mcphone-browser`)](https://github.com/Beijingdragon233/mcphone-browser)（[CurseForge](https://www.curseforge.com/minecraft/mc-mods/mcphone-browser)，用于 RSS / 书源网页登录内嵌打开）

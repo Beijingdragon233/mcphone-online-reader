@@ -72,6 +72,8 @@ jobs:
           T="${{ matrix.target }}"
           VERSION=$(grep -E '^mod_version=' gradle.properties | cut -d= -f2- | tr -d '[:space:]')
           MOD_ID=$(grep -E '^mod_id=' gradle.properties | cut -d= -f2- | tr -d '[:space:]')
+          MC=$(jq -r --arg t "$T" '.targets[] | select(.id == $t) | .minecraft' targets.json)
+          LOADER=$(jq -r --arg t "$T" '.targets[] | select(.id == $t) | .loader' targets.json)
 
           (
             cd "platforms/${T}"
@@ -79,7 +81,7 @@ jobs:
             ./gradlew check build --no-daemon
           )
 
-          JAR="platforms/${T}/build/libs/${MOD_ID}-${T}-${VERSION}.jar"
+          JAR="platforms/${T}/build/libs/${MOD_ID}-${MC}-${LOADER}-${VERSION}.jar"
           if [ ! -f "$JAR" ]; then
             echo "::error::Expected jar not found: ${JAR}"
             ls -la "platforms/${T}/build/libs" || true

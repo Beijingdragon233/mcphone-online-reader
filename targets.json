@@ -15,7 +15,7 @@
     { "id": "26.2-neoforge",   "minecraft": "26.2",   "loader": "neoforge", "java": 25, "compat_layer": "mc262"   },
     { "id": "26.3-fabric",     "minecraft": "26.3",   "loader": "fabric",   "java": 25, "compat_layer": "mc263"   },
     { "id": "26.3-neoforge",   "minecraft": "26.3",   "loader": "neoforge", "java": 25, "compat_layer": "mc263"   },
-    { "id": "26.4-fabric",     "minecraft": "26.4",   "loader": "fabric",   "java": 25, "compat_layer": "mc264"   },
-    { "id": "26.4-neoforge",   "minecraft": "26.4",   "loader": "neoforge", "java": 25, "compat_layer": "mc264"   }
+    { "id": "26.4-fabric",     "minecraft": "26.4.1", "loader": "fabric",   "java": 25, "compat_layer": "mc264"   },
+    { "id": "26.4-neoforge",   "minecraft": "26.4.1", "loader": "neoforge", "java": 25, "compat_layer": "mc264"   }
   ]
 }

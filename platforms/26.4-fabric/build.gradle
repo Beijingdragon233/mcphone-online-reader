@@ -18,7 +18,7 @@ repoPropsFile.withReader('UTF-8') { repoProps.load(it) }
 
 version = mod_version
 group = mod_group_id
-base { archivesName = "${mod_id}-26.4-fabric" }
+base { archivesName = "${mod_id}-${minecraft_version}-fabric" }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 
@@ -42,7 +42,7 @@ def mcphoneJar = libsDir.isDirectory()
         ? libsDir.listFiles()?.findAll { it.name.startsWith('mcphone-') && !it.name.startsWith('mcphone-modern-ui-') && it.name.endsWith('.jar') }?.sort { it.name }?.last()
         : null
 if (mcphoneJar == null || !mcphoneJar.exists()) {
-    throw new GradleException("缺 MCphone 26.4-fabric jar，请放到 ${libsDir.absolutePath}")
+    throw new GradleException("缺 MCphone ${minecraft_version}-fabric jar，请放到 ${libsDir.absolutePath}")
 }
 
 def localModernUiJar = libsDir.isDirectory()
@@ -59,8 +59,8 @@ dependencies {
         compileOnly files(localModernUiJar)
         testImplementation files(localModernUiJar)
     } else {
-        compileOnly "com.mcphone.modernui:mcphone-modern-ui-26.4-fabric:${modernui_version}"
-        testImplementation "com.mcphone.modernui:mcphone-modern-ui-26.4-fabric:${modernui_version}"
+        compileOnly "com.mcphone.modernui:mcphone-modern-ui-${minecraft_version}-fabric:${modernui_version}"
+        testImplementation "com.mcphone.modernui:mcphone-modern-ui-${minecraft_version}-fabric:${modernui_version}"
     }
     testRuntimeOnly 'com.google.code.gson:gson:2.13.2'
     testRuntimeOnly 'org.mozilla:rhino:1.9.2'

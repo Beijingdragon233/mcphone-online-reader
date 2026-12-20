@@ -63,7 +63,7 @@ jobs:
           missing = []
           for t in targets:
               tid = t['id']
-              jar = f"{mod_id}-{tid}-{version}.jar"
+              jar = f"{mod_id}-{t['minecraft']}-{t['loader']}-{version}.jar"
               if jar not in asset_names:
                   missing.append(jar)
               is_unofficial = tid in unofficial_targets

@@ -3,7 +3,7 @@
 CurseForge 后台快速填写参考（不要把这段注释贴进 Description 正文）
 ========================================================================
 Project Name:     MCphone Online Reader
-Short Summary:    In-game novel reader, Legado book source aggregator, RSS reader, and audiobook player for MCphone (1.20.1–26.4).
+Short Summary:    In-game novel reader, Legado book source aggregator, RSS reader, and audiobook player for MCphone (1.20.1–26.4.1).
 Main Category:    Addons
 Additional Cats:  Utility & QoL, Miscellaneous
 License:          MIT
@@ -17,7 +17,7 @@ Avatar File:      docs/curseforge/avatar-512.png (512x512 PNG)
 
 # MCphone Online Reader
 
-A standalone **in-game online novel reader, Legado book source aggregator, RSS feed reader, and background audiobook player** for the **MCphone** mod ecosystem — built on **MCphone Modern UI** (`mcphone-modern-ui`) across **Fabric, NeoForge, and Forge** for **Minecraft 1.20.1 – 26.4**.
+A standalone **in-game online novel reader, Legado book source aggregator, RSS feed reader, and background audiobook player** for the **MCphone** mod ecosystem — built on **MCphone Modern UI** (`mcphone-modern-ui`) across **Fabric, NeoForge, and Forge** for **Minecraft 1.20.1 – 26.4.1**.
 
 > **Client-side add-on** — safe to install on clients playing on any server running MCphone `1.12.0+`. No books or copyrighted content are bundled; users import their own Legado-compatible JSON book sources, RSS feeds, or third-party Java `ModBookSource` extensions.
 
@@ -44,7 +44,7 @@ A standalone **in-game online novel reader, Legado book source aggregator, RSS f
 
 | Minecraft | Loaders | Java |
 |---|---|---|
-| **26.4** | Fabric, NeoForge | Java 25 |
+| **26.4.1** | Fabric, NeoForge | Java 25 |
 | **26.3** | Fabric, NeoForge | Java 25 |
 | **26.2** | Fabric, NeoForge | Java 25 |
 | **26.1.2** | Fabric, NeoForge | Java 25 |
@@ -56,7 +56,7 @@ A standalone **in-game online novel reader, Legado book source aggregator, RSS f
 
 ## Requirements
 
-- **Required:** [MCphone](https://www.curseforge.com/minecraft/mc-mods/mcphone) `>= 1.12.0` (or [MCphone - More Versions](https://www.curseforge.com/minecraft/mc-mods/mcphone-more-versions) for `26.1.2-fabric` and `26.2 – 26.4`)
+- **Required:** [MCphone](https://www.curseforge.com/minecraft/mc-mods/mcphone) `>= 1.12.0` (or [MCphone - More Versions](https://www.curseforge.com/minecraft/mc-mods/mcphone-more-versions) for `26.1.2-fabric` and `26.2 – 26.4.1`)
 - **Required:** [MCphone Modern UI](https://www.curseforge.com/minecraft/mc-mods/mcphone-modernui) `>= 0.3.0`
 - **Required on Fabric:** [Fabric API](https://www.curseforge.com/minecraft/mc-mods/fabric-api)
 - **Optional:** [MCPhone Media](https://www.curseforge.com/minecraft/mc-mods/mcphone-media) `>= 0.2.1` (for Ogg Opus / multi-format audiobook decoding and richer cover formats)
@@ -78,7 +78,7 @@ A standalone **in-game online novel reader, Legado book source aggregator, RSS f
 
 # MCphone 在线阅读器（简体中文）
 
-从 MCphone 主模组拆出的独立附属 App，全面接入 **MCphone 现代化UI (`mcphone-modern-ui`)** SDK，在游戏内提供小说书架、Legado 书源聚合搜索、RSS 订阅、离线缓存与后台听书体验。全系列覆盖 **Minecraft 1.20.1 – 26.4**（Fabric / NeoForge / Forge 共 14 个平台目标）。
+从 MCphone 主模组拆出的独立附属 App，全面接入 **MCphone 现代化UI (`mcphone-modern-ui`)** SDK，在游戏内提供小说书架、Legado 书源聚合搜索、RSS 订阅、离线缓存与后台听书体验。全系列覆盖 **Minecraft 1.20.1 – 26.4.1**（Fabric / NeoForge / Forge 共 14 个平台目标）。
 
 > 本模组为纯客户端扩展，不内置、不分发任何小说内容或书源，用户可自行导入兼容 Legado 规则格式的 JSON 书源、RSS 订阅源或第三方 Java `ModBookSource` 扩展模组。
 
@@ -89,6 +89,6 @@ A standalone **in-game online novel reader, Legado book source aggregator, RSS f
 - **开发者扩展 API**：提供 `ModBookSource` 与 `ModTtsEngine` 接口及 Java SPI 自动发现机制，第三方附属无需编写 Legado 规则即可直接接入聚合搜索、书城、缓存与听书。
 
 ## 依赖说明
-- **必需前置**：[MCphone](https://www.curseforge.com/minecraft/mc-mods/mcphone) `>= 1.12.0`（26.2–26.4 / 26.1.2-fabric 请使用 [MCphone - More Versions](https://www.curseforge.com/minecraft/mc-mods/mcphone-more-versions)）+ [MCphone 现代化UI](https://www.curseforge.com/minecraft/mc-mods/mcphone-modernui) `>= 0.3.0`（Fabric 端需装 Fabric API）。
+- **必需前置**：[MCphone](https://www.curseforge.com/minecraft/mc-mods/mcphone) `>= 1.12.0`（26.2–26.4.1 / 26.1.2-fabric 请使用 [MCphone - More Versions](https://www.curseforge.com/minecraft/mc-mods/mcphone-more-versions)）+ [MCphone 现代化UI](https://www.curseforge.com/minecraft/mc-mods/mcphone-modernui) `>= 0.3.0`（Fabric 端需装 Fabric API）。
 - **可选联动**：[MCPhone Media](https://www.curseforge.com/minecraft/mc-mods/mcphone-media) `>= 0.2.1`（Ogg Opus 等全格式有声书与封面解码）、[MCphone 浏览器](https://www.curseforge.com/minecraft/mc-mods/mcphone-browser)（内嵌打开 RSS 与书源网页登录页）。
 - **开源仓库**：[github.com/Beijingdragon233/mcphone-online-reader](https://github.com/Beijingdragon233/mcphone-online-reader)（MIT 协议）

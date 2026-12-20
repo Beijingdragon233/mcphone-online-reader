@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Builds and self-tests all MCphone Online Reader multi-version targets (or a filtered subset),
     and collects release jars into dist/.
@@ -85,7 +85,7 @@ foreach ($t in $selected) {
     }
     if ($exitCode -ne 0) { throw "Gradle failed for $($t.id) (exit $exitCode)" }
 
-    $jar = Get-ChildItem (Join-Path $projDir 'build\libs') -Filter "mcphoneonlinereader-$($t.id)-*.jar" |
+    $jar = Get-ChildItem (Join-Path $projDir 'build\libs') -Filter "mcphoneonlinereader-$($t.minecraft)-$($t.loader)-*.jar" |
             Where-Object { $_.Name -notmatch '-(sources|dev|slim)\.jar$' } |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
